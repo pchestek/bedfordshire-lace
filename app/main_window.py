@@ -139,6 +139,12 @@ class MainWindow(QMainWindow):
         act_fit.triggered.connect(self._canvas.fit_page)
 
         view_menu.addSeparator()
+        self._act_thread_layer = view_menu.addAction("&Thread Layer")
+        self._act_thread_layer.setShortcut(QKeySequence("W"))
+        self._act_thread_layer.setCheckable(True)
+        self._act_thread_layer.triggered.connect(self._toggle_thread_layer)
+
+        view_menu.addSeparator()
         self._act_grid = view_menu.addAction("&Grid")
         self._act_grid.setCheckable(True)
         self._act_grid.setEnabled(True)
@@ -185,6 +191,11 @@ class MainWindow(QMainWindow):
         self._options_bar.leaf_tally_page().ratio_changed.connect(
             self._canvas.leaf_tally_tool().set_ratio)
 
+        # Join button: enabled when exactly 2 open trails are selected
+        self._options_bar.select_page().join_requested.connect(
+            self._canvas.join_selected_trails)
+        self._canvas.scene().selectionChanged.connect(self._update_join_button)
+
         # Keep toolbar buttons and options bar in sync with keyboard shortcuts
         self._canvas.tool_changed.connect(self._on_tool_changed_by_canvas)
 
@@ -221,6 +232,14 @@ class MainWindow(QMainWindow):
         """Sync toolbar button and options bar when tool changes via keyboard."""
         self._toolbar.set_active(name)
         self._options_bar.set_tool(name)
+
+    def _update_join_button(self):
+        self._options_bar.select_page().set_join_enabled(
+            self._canvas.can_join_selection())
+
+    def _toggle_thread_layer(self):
+        self._canvas.toggle_thread_layer()
+        self._act_thread_layer.setChecked(self._canvas.thread_layer_visible())
 
     def _on_cursor_moved(self, x_mm: float, y_mm: float):
         self._lbl_coords.setText(f"x: {x_mm:.1f} mm  y: {y_mm:.1f} mm")

@@ -78,6 +78,11 @@ class TrailTool(BaseTool):
                 self._finalize(closed=True)
                 return
 
+        # Snap to a nearby finalized trail endpoint so connections are exact.
+        snapped = self._find_end_snap(cx, cy)
+        if snapped:
+            cx, cy = snapped
+
         self._waypoints.append((cx, cy))
         self._cusps.append(is_cusp)
         self._last_cursor = (cx, cy)
@@ -102,10 +107,20 @@ class TrailTool(BaseTool):
     def mouse_double_click(self, scene_pos: QPointF, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
-        # Qt fires a mousePressEvent immediately before mouseDoubleClickEvent for
-        # the same physical click, so mouse_press() already added a waypoint at
-        # this position.  Remove it — the double-click means "finish", not "add".
-        if self._waypoints:
+        # Qt fires a spurious mousePressEvent before mouseDoubleClickEvent.
+        # Pop the waypoint it added only if it is a near-duplicate of the
+        # previous waypoint (user double-clicked in the same spot to confirm).
+        # If the double-click moved to a genuinely new position, keep it so
+        # the trail ends at that position.
+        _DUPLICATE_DIST_MM = 1.0
+        if len(self._waypoints) >= 2:
+            px, py = self._waypoints[-1]
+            prev_x, prev_y = self._waypoints[-2]
+            if math.hypot(px - prev_x, py - prev_y) < _DUPLICATE_DIST_MM:
+                self._waypoints.pop()
+                self._cusps.pop()
+        elif self._waypoints:
+            # Only one waypoint (trail of zero length) — always pop.
             self._waypoints.pop()
             self._cusps.pop()
         self._finalize(closed=False)
@@ -214,13 +229,9 @@ class TrailTool(BaseTool):
             self._rubber_item.setLine(x1, y1, x2, y2)
 
     def _set_indicator(self, cx, cy, is_close: bool):
-        """Show a circle at the snap target. Blue = close, amber = pinhole."""
-        if is_close:
-            color = QColor("#2070d0")
-            r     = SNAP_RADIUS_MM * 0.75
-        else:
-            color = QColor("#d07020")
-            r     = PINHOLE_RADIUS_MM * 2.5
+        """Show a circle at the snap target. Blue = close, amber = endpoint."""
+        r = SNAP_RADIUS_MM * 0.75  # same visible size for both indicator types
+        color = QColor("#2070d0") if is_close else QColor("#d07020")
 
         scene = self._canvas.scene()
         if self._indicator_item is None:
@@ -230,6 +241,7 @@ class TrailTool(BaseTool):
                 cx - r, cy - r, 2 * r, 2 * r)
             self._indicator_item.setPen(pen)
             self._indicator_item.setBrush(Qt.BrushStyle.NoBrush)
+            self._indicator_item.setZValue(20)  # above trail preview
             scene.addItem(self._indicator_item)
         else:
             pen = QPen(color)
@@ -249,12 +261,42 @@ class TrailTool(BaseTool):
             self._remove_item(attr)
 
     # ------------------------------------------------------------------
+    # Snap helpers (trail endpoint)
+    # ------------------------------------------------------------------
+
+    def _find_snap_trail(self, cx, cy):
+        """
+        Return (trail_elem, trail_item, 'start'|'end') for the first open trail
+        whose start or end waypoint is within SNAP_RADIUS_MM of (cx, cy).
+        """
+        for trail, item in self._canvas.trails():
+            if trail.closed or len(trail.waypoints) < 2:
+                continue
+            sx, sy = trail.waypoints[0]
+            ex, ey = trail.waypoints[-1]
+            if math.hypot(cx - sx, cy - sy) <= SNAP_RADIUS_MM:
+                return (trail, item, 'start')
+            if math.hypot(cx - ex, cy - ey) <= SNAP_RADIUS_MM:
+                return (trail, item, 'end')
+        return None
+
+    # ------------------------------------------------------------------
     # Finalise
     # ------------------------------------------------------------------
 
     def _finalize(self, closed: bool):
         if len(self._waypoints) >= 2:
             from app.undo_commands import AddElementCommand
+            # Snap both endpoints to nearby trail endpoints (catches drift on
+            # stylus/tablet where double-click doesn't land on the exact snap
+            # position registered by the preceding mouse_press).
+            if not closed:
+                for idx in (0, -1):
+                    ex, ey = self._waypoints[idx]
+                    snapped = self._find_end_snap(ex, ey)
+                    if snapped:
+                        self._waypoints[idx] = snapped
+
             trail = Trail(waypoints=list(self._waypoints),
                           cusps=list(self._cusps),
                           starting_pairs=self._starting_pairs,
@@ -268,3 +310,66 @@ class TrailTool(BaseTool):
         self._waypoints  = []
         self._cusps      = []
         self._last_cursor = None
+
+    def _try_merge(self):
+        """
+        If a new trail endpoint matches an existing open trail's endpoint,
+        merge them into a single Trail and push a MergeTrailsCommand.
+        Returns True if a merge was performed.
+
+        Four orientation cases:
+          new_end  → ex_start : prepend new to existing
+          new_end  → ex_end   : prepend new to reversed existing
+          ex_end   → new_start: append new to existing
+          ex_start → new_start: append existing to reversed new
+        """
+        from app.undo_commands import MergeTrailsCommand
+
+        new_wpts  = self._waypoints
+        new_cusps = self._cusps
+
+        # Check new trail's END
+        snap = self._find_snap_trail(*new_wpts[-1])
+        if snap:
+            ex_trail, ex_item, ex_end = snap
+            if ex_end == 'start':
+                merged_wpts  = new_wpts[:-1] + ex_trail.waypoints
+                merged_cusps = new_cusps[:-1] + ex_trail.cusps
+                sp = self._starting_pairs
+            else:  # ex_end == 'end'
+                merged_wpts  = new_wpts[:-1] + list(reversed(ex_trail.waypoints))
+                merged_cusps = new_cusps[:-1] + list(reversed(ex_trail.cusps))
+                sp = self._starting_pairs
+            self._push_merge(ex_trail, ex_item, merged_wpts, merged_cusps, sp)
+            return True
+
+        # Check new trail's START
+        snap = self._find_snap_trail(*new_wpts[0])
+        if snap:
+            ex_trail, ex_item, ex_end = snap
+            if ex_end == 'end':
+                merged_wpts  = ex_trail.waypoints[:-1] + new_wpts
+                merged_cusps = ex_trail.cusps[:-1] + new_cusps
+                sp = ex_trail.starting_pairs
+            else:  # ex_end == 'start'
+                merged_wpts  = list(reversed(new_wpts))[:-1] + ex_trail.waypoints
+                merged_cusps = list(reversed(new_cusps))[:-1] + ex_trail.cusps
+                sp = self._starting_pairs
+            self._push_merge(ex_trail, ex_item, merged_wpts, merged_cusps, sp)
+            return True
+
+        return False
+
+    def _push_merge(self, ex_trail, ex_item, merged_wpts, merged_cusps, sp):
+        """Build the merged Trail, push MergeTrailsCommand onto the undo stack."""
+        from app.undo_commands import MergeTrailsCommand
+
+        merged = Trail(waypoints=merged_wpts, cusps=merged_cusps,
+                       starting_pairs=sp, closed=False)
+        merged.free_events = list(ex_trail.free_events)
+        merged.compute_geometry()
+        merged_item = TrailItem(merged)
+        self._canvas.undo_stack().push(
+            MergeTrailsCommand(self._canvas,
+                               ex_trail, ex_item,
+                               merged, merged_item))

@@ -93,10 +93,8 @@ class LeafTally(LaceElement):
             yield (hx, hy, dx, dy, state, ep_id)
 
     def flip_direction(self, endpoint_id):
-        if endpoint_id == 'pin1':
-            self.direction_pin1 = 'exit' if self.direction_pin1 == 'entry' else 'entry'
-        elif endpoint_id == 'pin2':
-            self.direction_pin2 = 'exit' if self.direction_pin2 == 'entry' else 'entry'
+        self.direction_pin1 = 'exit' if self.direction_pin1 == 'entry' else 'entry'
+        self.direction_pin2 = 'exit' if self.direction_pin2 == 'entry' else 'entry'
 
 
 class LeafTallyItem(QGraphicsItem):

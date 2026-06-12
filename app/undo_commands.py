@@ -56,6 +56,58 @@ class RemoveElementsCommand(QUndoCommand):
             _re_add_to_canvas(self._canvas, element, item)
 
 
+class MergeTrailsCommand(QUndoCommand):
+    """Undo: restore original separate trails. Redo: remove original, add merged."""
+
+    def __init__(self, canvas, existing_element, existing_item,
+                 merged_element, merged_item):
+        super().__init__("Merge trails")
+        self._canvas = canvas
+        self._existing_element = existing_element
+        self._existing_item = existing_item
+        self._merged_element = merged_element
+        self._merged_item = merged_item
+
+    def redo(self):
+        self._canvas.scene().removeItem(self._existing_item)
+        self._canvas.remove_element(self._existing_item)
+        self._canvas.scene().addItem(self._merged_item)
+        _re_add_to_canvas(self._canvas, self._merged_element, self._merged_item)
+
+    def undo(self):
+        self._canvas.scene().removeItem(self._merged_item)
+        self._canvas.remove_element(self._merged_item)
+        self._canvas.scene().addItem(self._existing_item)
+        _re_add_to_canvas(self._canvas, self._existing_element, self._existing_item)
+
+
+class JoinTrailsCommand(QUndoCommand):
+    """Join two existing trails end-to-end into one. Undo restores both originals."""
+
+    def __init__(self, canvas, elem_a, item_a, elem_b, item_b,
+                 merged_element, merged_item):
+        super().__init__("Join trails")
+        self._canvas = canvas
+        self._elem_a, self._item_a = elem_a, item_a
+        self._elem_b, self._item_b = elem_b, item_b
+        self._merged_element = merged_element
+        self._merged_item = merged_item
+
+    def redo(self):
+        for item in (self._item_a, self._item_b):
+            self._canvas.scene().removeItem(item)
+            self._canvas.remove_element(item)
+        self._canvas.scene().addItem(self._merged_item)
+        _re_add_to_canvas(self._canvas, self._merged_element, self._merged_item)
+
+    def undo(self):
+        self._canvas.scene().removeItem(self._merged_item)
+        self._canvas.remove_element(self._merged_item)
+        for elem, item in ((self._elem_a, self._item_a), (self._elem_b, self._item_b)):
+            self._canvas.scene().addItem(item)
+            _re_add_to_canvas(self._canvas, elem, item)
+
+
 class EditElementsCommand(QUndoCommand):
     """Undo/redo a set of element data changes.
 

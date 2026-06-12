@@ -1,55 +1,38 @@
-"""Pinhole placement — centreline-projection approach.
+"""Pinhole placement — row-walk / normal-offset approach.
 
-Both edges are sampled by projecting the same set of centreline arc-length
-positions onto each edge polyline.  This gives:
+`trail_edge_pinholes` walks the trail in ROWS (one worker crossing per row).
+Rows are sampled along the centreline every half-spacing; even rows pin the
+left ('a') edge, odd rows the right ('b') edge — the cloth-stitch stagger.
+Each pin is the centreline sample offset along its local unit normal by
+half_width.  This guarantees:
 
-  - Proper visual stagger: side 'b' uses centreline positions shifted by half
-    a spacing, so every 'b' pin appears halfway between adjacent 'a' pins along
-    the trail direction — on straight sections AND curves.
-  - Matched counts: both sides derive from the same centreline sample set.
-  - Corner pins: an explicit centreline sample is inserted at each cusp waypoint
-    so both edges are guaranteed a pin right at every sharp corner.
+  - Matched counts: one pin per row per side, so the two edges stay equal and
+    pin a[i] is radially opposite pin b[i] (the worker crosses perpendicular).
+  - Curves fall out for free: equal centreline arc-steps fan apart on the outer
+    edge and bunch on the inner edge, so outer pins spread and inner pins
+    crowd — exactly as in real lace — without any projection onto the edges.
 
-Deduplication (0.55 × spacing)
---------------------------------
-At a tight inner corner several consecutive centreline samples may project to
-nearly the same point.  The dedup threshold (1.65 mm at default spacing) is
-large enough to collapse them AND to catch the closure near-duplicate on closed
-trails, while staying well below the nominal 3 mm pin spacing so legitimate
-distinct pins are never merged.
+Cusp corners
+------------
+At a cusp the inner (concave) edge folds back on itself.  `_cusp_corner_info`
+finds, per cusp, the inner side (from the turn cross-product sign), the inner
+mitre NOTCH, the outer mitre SPIKE, and a fold-zone radius (hw·tan(turn/2)).
+Inner-side rows inside the fold zone COLLAPSE onto a single notch pin, which the
+worker REVISITS once per collapsed row — this is how a lacemaker turns a sharp
+corner: a single pin used two or three times.  The outer edge keeps one pin per
+row; the nearest outer pin is snapped to the spike tip.  Endpoint cusps snap the
+end pins onto the actual edge cap corners.
 
-Cusp pin forcing — interior waypoints
---------------------------------------
-After the regular projections, each interior cusp is handled explicitly using
-the analytical mitre formula to find the exact expected corner position on each
-edge, then _nearest_on_polyline to the expected position finds the actual
-Shapely-generated edge vertex.
+Output
+------
+Returns (pins, worker_order): `pins` is the visible pricking (one physical pin
+per hole); `worker_order` is the worker's visiting sequence in start→end order,
+WITH reuse (a shared corner pin appears multiple times).  The thread tracer
+replays `worker_order`; `Trail` stores it as `worker_order`.
 
-  Inner edge (V-notch): expected tip = analytical mitre intersection on the
-      concave side.  _nearest_on_polyline returns the V-notch vertex exactly.
-  Outer edge (spike):   expected tip = analytical mitre intersection on the
-      convex side.  _nearest_on_polyline finds the spike-tip vertex, NOT a
-      point on the side of the spike (which is what projecting the centreline
-      waypoint finds — it returns the side of the spike at half_width distance,
-      not the tip that extends further).
-
-Cusp pin forcing — endpoint waypoints
---------------------------------------
-For open trails with a cusp at the first or last waypoint, the mitre formula
-is inapplicable (the direction simply reverses at the cap).  Instead, the
-actual edge cap vertices (left_edge[0]/[-1], right_edge[0]/[-1]) are used
-directly as the corner pin positions.
-
-Corner redistribution
----------------------
-At sharp corners the inner edge arc is much shorter than the outer arc, so
-centreline projections produce uneven counts and clustering on each side
-(inner pins crowd into the V-notch and dedupe out; outer pins spread along
-the spike).  _redistribute_corner_pins solves this per-edge: it clears
-existing same-side pins within 2.5 * spacing arc-length of the corner, places
-the corner pin, then walks outward at exact spacing intervals up to
-2 * spacing in each direction.  Both edges processed this way end up with
-matched pin counts and visually even spacing around the corner.
+Deduplication (0.55 × spacing): a row whose pin coincides with the previous
+same-side pin reuses it instead of adding a duplicate (also catches the
+closed-trail closure near-duplicate).
 """
 import math
 
@@ -68,92 +51,160 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
     cusps                 — optional list of bool parallel to waypoints;
                             True = cusp at that waypoint → force corner pin.
 
-    Returns list of dicts:
-        {'x': float, 'y': float, 'side': 'a'|'b', 'corner': bool}
+    Returns (pins, worker_order):
+        pins         — list of {'x', 'y', 'side': 'a'|'b', 'corner': bool, 'arc'}
+                       (the visible pricking; one physical pin per hole).
+        worker_order — list of (x, y) in start→end order, the path the worker
+                       takes.  A shared corner pin appears multiple times (the
+                       worker turns at it 2–3 times to round a sharp corner).
     """
     if not segs or not left_edge or not right_edge:
-        return []
+        return [], []
 
-    # n_dense=50 is sufficient for typical lace trail arcs (spacing 3 mm,
-    # trail length 20–150 mm) and keeps interactive recompute fast.
-    cl_a = sample_uniform(segs, pin_spacing_mm, n_dense=50, start_offset=0.0)
-    cl_b = sample_uniform(segs, pin_spacing_mm, n_dense=50,
-                          start_offset=pin_spacing_mm / 2.0)
+    # ── Walk the trail in ROWS (one worker crossing per row) ─────────────────
+    # Rows are sampled every half-spacing; even rows pin the 'a' (left) edge,
+    # odd rows the 'b' (right) edge — the cloth-stitch stagger.  Each pin is the
+    # centreline sample offset along its local normal, which gives the two edges
+    # matched counts with a[i] radially opposite b[i] (perpendicular worker
+    # crossings, outer-curve pins fanning apart, inner bunching).
+    #
+    # At a CUSP the inner (concave) edge folds back on itself.  Rows whose
+    # centreline point falls inside the fold zone collapse onto a single notch
+    # pin, which the worker then revisits once per collapsed row — this is how a
+    # lacemaker turns a sharp corner: a single pin used two or three times.  The
+    # outer (convex) edge keeps one pin per row along its spike.
+    half_step = pin_spacing_mm / 2.0
+    rows = sample_uniform(segs, half_step, n_dense=50, start_offset=0.0)
 
-    # Pre-compute cusp data: cusp position + normalised in/out directions.
-    cusp_data = []  # [(wx, wy, d_in, d_out), ...]
-    if cusps:
-        for i in range(len(segs) - 1):
-            if i + 1 < len(cusps) and cusps[i + 1]:
-                pt = segs[i][3]
-                # Incoming: seg i start → end
-                raw_in_x = float(segs[i][3][0]) - float(segs[i][0][0])
-                raw_in_y = float(segs[i][3][1]) - float(segs[i][0][1])
-                n = math.hypot(raw_in_x, raw_in_y)
-                d_in = (raw_in_x / n, raw_in_y / n) if n > 1e-9 else (1.0, 0.0)
-                # Outgoing: seg i+1 start → end
-                raw_out_x = float(segs[i + 1][3][0]) - float(segs[i + 1][0][0])
-                raw_out_y = float(segs[i + 1][3][1]) - float(segs[i + 1][0][1])
-                n = math.hypot(raw_out_x, raw_out_y)
-                d_out = (raw_out_x / n, raw_out_y / n) if n > 1e-9 else (1.0, 0.0)
-                cusp_data.append((float(pt[0]), float(pt[1]), d_in, d_out))
+    cinfo = _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
+                              left_edge, right_edge)
 
     pins = []
+    worker = []                 # list of pin-dict references (resolved at end)
+    last = {'a': None, 'b': None}
+    notch_pins = {}             # cusp index → shared notch pin dict
     _DEDUP_MM = pin_spacing_mm * 0.55
 
-    for pt, _ in cl_a:
-        x, y = _nearest_on_polyline(left_edge, (float(pt[0]), float(pt[1])))
-        _insert_if_not_covered(pins, x, y, 'a', _DEDUP_MM)
+    for k, (pt, tan) in enumerate(rows):
+        px, py = float(pt[0]), float(pt[1])
+        side = 'a' if k % 2 == 0 else 'b'
+        arc = k * half_step
 
-    for pt, _ in cl_b:
-        x, y = _nearest_on_polyline(right_edge, (float(pt[0]), float(pt[1])))
-        _insert_if_not_covered(pins, x, y, 'b', _DEDUP_MM)
+        # Collapse onto a cusp notch when this inner-side row is inside its fold
+        # zone.  The first such row creates the notch pin; the rest reuse it.
+        hit = next((ci for ci, cu in enumerate(cinfo)
+                    if side == cu['inner']
+                    and math.hypot(px - cu['x'], py - cu['y']) < cu['zone']),
+                   None)
+        if hit is not None:
+            if hit not in notch_pins:
+                npd = {'x': cinfo[hit]['notch'][0], 'y': cinfo[hit]['notch'][1],
+                       'side': side, 'corner': True, 'arc': arc}
+                pins.append(npd)
+                notch_pins[hit] = npd
+            worker.append(notch_pins[hit])
+            continue
 
-    # Compute arc parameterizations if any cusp exists (interior or endpoint).
-    has_any_cusp = bool(cusps and any(cusps))
-    left_arcs  = _arc_parameterize(left_edge)  if has_any_cusp else []
-    right_arcs = _arc_parameterize(right_edge) if has_any_cusp else []
+        if side == 'a':
+            x = px - half_width * float(tan[1])
+            y = py + half_width * float(tan[0])
+        else:
+            x = px + half_width * float(tan[1])
+            y = py - half_width * float(tan[0])
 
-    for wx, wy, d_in, d_out in cusp_data:
-        # Compute expected corner positions analytically for each edge, then
-        # snap to the actual nearest edge point (handles mitre-clip gracefully).
-        expected_a = _compute_offset_corner(wx, wy, d_in, d_out, half_width,
-                                            positive=True)
-        expected_b = _compute_offset_corner(wx, wy, d_in, d_out, half_width,
-                                            positive=False)
+        lp = last[side]
+        if lp is not None and math.hypot(x - lp['x'], y - lp['y']) < _DEDUP_MM:
+            worker.append(lp)        # coincident pin — reuse it
+        else:
+            pd = {'x': x, 'y': y, 'side': side, 'corner': False, 'arc': arc}
+            pins.append(pd)
+            last[side] = pd
+            worker.append(pd)
 
-        ex_a, ey_a = _nearest_on_polyline(left_edge,  expected_a)
-        ex_b, ey_b = _nearest_on_polyline(right_edge, expected_b)
+    # Put a pin exactly at each outer (convex) spike tip so the worker has a
+    # turning pin there, and snap end pins to the edge caps for endpoint cusps.
+    for cu in cinfo:
+        edge = left_edge if cu['outer'] == 'a' else right_edge
+        sx, sy = _nearest_on_polyline(edge, cu['spike'])
+        _snap_nearest_pin(pins, cu['outer'], cu['x'], cu['y'], sx, sy)
 
-        _redistribute_corner_pins(pins, left_edge,  left_arcs,  'a',
-                                  ex_a, ey_a, pin_spacing_mm)
-        _redistribute_corner_pins(pins, right_edge, right_arcs, 'b',
-                                  ex_b, ey_b, pin_spacing_mm)
+    if not closed and cusps and left_edge and right_edge:
+        if cusps[-1]:
+            _snap_nearest_pin(pins, 'a', left_edge[-1][0], left_edge[-1][1],
+                              left_edge[-1][0], left_edge[-1][1])
+            _snap_nearest_pin(pins, 'b', right_edge[-1][0], right_edge[-1][1],
+                              right_edge[-1][0], right_edge[-1][1])
+        if cusps[0]:
+            _snap_nearest_pin(pins, 'a', left_edge[0][0], left_edge[0][1],
+                              left_edge[0][0], left_edge[0][1])
+            _snap_nearest_pin(pins, 'b', right_edge[0][0], right_edge[0][1],
+                              right_edge[0][0], right_edge[0][1])
 
-    # Endpoint cusps on open trails.  The mitre formula is degenerate at a
-    # trail endpoint (the outgoing direction simply reverses), so use the
-    # actual edge cap vertices directly instead.
-    if not closed and cusps and left_arcs:
-        if cusps[-1]:  # cusp at the last waypoint (trail end)
-            ex_a, ey_a = left_edge[-1][0],  left_edge[-1][1]
-            ex_b, ey_b = right_edge[-1][0], right_edge[-1][1]
-            _redistribute_corner_pins(pins, left_edge,  left_arcs,  'a',
-                                      ex_a, ey_a, pin_spacing_mm)
-            _redistribute_corner_pins(pins, right_edge, right_arcs, 'b',
-                                      ex_b, ey_b, pin_spacing_mm)
-
-        if cusps[0]:  # cusp at the first waypoint (trail start)
-            ex_a, ey_a = left_edge[0][0],  left_edge[0][1]
-            ex_b, ey_b = right_edge[0][0], right_edge[0][1]
-            _redistribute_corner_pins(pins, left_edge,  left_arcs,  'a',
-                                      ex_a, ey_a, pin_spacing_mm)
-            _redistribute_corner_pins(pins, right_edge, right_arcs, 'b',
-                                      ex_b, ey_b, pin_spacing_mm)
-
-    return pins
+    worker_order = [(p['x'], p['y']) for p in worker]
+    return pins, worker_order
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
+
+def _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
+                      left_edge, right_edge):
+    """For each interior cusp, return the data the row-walk needs to round it:
+
+        {'x','y'      : cusp waypoint position,
+         'inner'      : 'a' or 'b' — the concave edge (folds; pins collapse),
+         'outer'      : the convex edge (spike; one pin per row),
+         'notch'      : mitre corner on the inner edge (shared turning pin),
+         'spike'      : mitre corner on the outer edge (spike tip),
+         'zone'       : fold-zone radius (mm) around the cusp on the inner edge}
+
+    Inner side is read from the turn cross-product sign; the fold zone half-arc
+    is hw·tan(turn/2) (how far the concave offset folds back) plus half a
+    spacing of margin.
+    """
+    info = []
+    if not cusps:
+        return info
+    for i in range(len(segs) - 1):
+        if not (i + 1 < len(cusps) and cusps[i + 1]):
+            continue
+        pt = segs[i][3]
+        ix = float(segs[i][3][0]) - float(segs[i][0][0])
+        iy = float(segs[i][3][1]) - float(segs[i][0][1])
+        n = math.hypot(ix, iy)
+        d_in = (ix / n, iy / n) if n > 1e-9 else (1.0, 0.0)
+        ox = float(segs[i + 1][3][0]) - float(segs[i + 1][0][0])
+        oy = float(segs[i + 1][3][1]) - float(segs[i + 1][0][1])
+        n = math.hypot(ox, oy)
+        d_out = (ox / n, oy / n) if n > 1e-9 else (1.0, 0.0)
+
+        cross = d_in[0] * d_out[1] - d_in[1] * d_out[0]
+        if abs(cross) < 1e-3:
+            continue   # straight-through; not a real corner
+        turn = math.acos(max(-1.0, min(1.0, d_in[0] * d_out[0] + d_in[1] * d_out[1])))
+        inner = 'b' if cross < 0 else 'a'
+        outer = 'a' if inner == 'b' else 'b'
+        notch = _compute_offset_corner(float(pt[0]), float(pt[1]), d_in, d_out,
+                                       half_width, positive=(inner == 'a'))
+        spike = _compute_offset_corner(float(pt[0]), float(pt[1]), d_in, d_out,
+                                       half_width, positive=(outer == 'a'))
+        zone = half_width * math.tan(turn / 2.0) + pin_spacing_mm * 0.5
+        info.append({'x': float(pt[0]), 'y': float(pt[1]),
+                     'inner': inner, 'outer': outer,
+                     'notch': notch, 'spike': spike, 'zone': zone})
+    return info
+
+
+def _snap_nearest_pin(pins, side, near_x, near_y, target_x, target_y):
+    """Move the same-side pin closest to (near_x, near_y) onto (target_x,
+    target_y) and mark it a corner pin.  Keeps pin counts unchanged — it
+    repositions an existing pin rather than adding or removing one."""
+    cand = [p for p in pins if p['side'] == side]
+    if not cand:
+        return
+    near = min(cand, key=lambda p: (p['x'] - near_x) ** 2 + (p['y'] - near_y) ** 2)
+    near['x'], near['y'] = target_x, target_y
+    near['corner'] = True
+
 
 def _compute_offset_corner(wx, wy, d_in, d_out, hw, positive):
     """
@@ -191,102 +242,6 @@ def _compute_offset_corner(wx, wy, d_in, d_out, hw, positive):
             wy + hw * ny_in + t * d_in[1])
 
 
-def _arc_parameterize(points):
-    """Cumulative arc lengths at each vertex of a polyline."""
-    arcs = [0.0]
-    for i in range(1, len(points)):
-        dx = points[i][0] - points[i - 1][0]
-        dy = points[i][1] - points[i - 1][1]
-        arcs.append(arcs[-1] + math.hypot(dx, dy))
-    return arcs
-
-
-def _nearest_arc_on_polyline(points, arcs, target):
-    """Arc-length position of the nearest point on the polyline to target."""
-    tx, ty = target
-    best_d2  = float('inf')
-    best_arc = 0.0
-    for i in range(len(points) - 1):
-        ax, ay = points[i]
-        bx, by = points[i + 1]
-        dx, dy = bx - ax, by - ay
-        seg_sq = dx * dx + dy * dy
-        if seg_sq < 1e-12:
-            t = 0.0
-        else:
-            t = max(0.0, min(1.0, ((tx - ax) * dx + (ty - ay) * dy) / seg_sq))
-        px = ax + t * dx
-        py = ay + t * dy
-        d2 = (tx - px) ** 2 + (ty - py) ** 2
-        if d2 < best_d2:
-            best_d2  = d2
-            best_arc = arcs[i] + t * (arcs[i + 1] - arcs[i])
-    return best_arc
-
-
-def _point_at_arc(points, arcs, d):
-    """Point on polyline at arc-length d."""
-    if d <= 0.0:
-        return points[0]
-    if d >= arcs[-1]:
-        return points[-1]
-    for i in range(len(arcs) - 1):
-        if arcs[i] <= d <= arcs[i + 1]:
-            seg_len = arcs[i + 1] - arcs[i]
-            t = (d - arcs[i]) / seg_len if seg_len > 1e-12 else 0.0
-            ax, ay = points[i]
-            bx, by = points[i + 1]
-            return (ax + t * (bx - ax), ay + t * (by - ay))
-    return points[-1]
-
-
-def _redistribute_corner_pins(pins, edge_points, arcs, side,
-                              corner_x, corner_y, spacing):
-    """Replace corner-zone pins with evenly-arc-spaced pins along the edge.
-
-    Removes all same-side pins within 2.5 * spacing arc-length of the corner,
-    inserts the corner pin at its exact position, then walks outward at exact
-    spacing arc-length intervals up to 2 * spacing in each direction.  Both
-    edges processed this way end up with matched pin counts and visually even
-    spacing around the corner; the 0.5 * spacing buffer between the outermost
-    redistributed pin and the first surviving regular pin keeps the boundary
-    from clumping.
-    """
-    if not arcs or arcs[-1] < spacing * 0.5:
-        return
-
-    corner_arc = _nearest_arc_on_polyline(edge_points, arcs,
-                                          (corner_x, corner_y))
-    clear_radius = 2.5 * spacing
-    walk_radius  = 2.0 * spacing
-    zone_min = max(0.0,       corner_arc - clear_radius)
-    zone_max = min(arcs[-1],  corner_arc + clear_radius)
-
-    keep = []
-    for p in pins:
-        if p['side'] != side:
-            keep.append(p)
-            continue
-        p_arc = _nearest_arc_on_polyline(edge_points, arcs, (p['x'], p['y']))
-        if not (zone_min <= p_arc <= zone_max):
-            keep.append(p)
-    pins[:] = keep
-
-    pins.append({'x': corner_x, 'y': corner_y, 'side': side, 'corner': True})
-
-    d = corner_arc - spacing
-    while d >= 0.0 and (corner_arc - d) <= walk_radius + 1e-6:
-        px, py = _point_at_arc(edge_points, arcs, d)
-        pins.append({'x': px, 'y': py, 'side': side, 'corner': False})
-        d -= spacing
-
-    d = corner_arc + spacing
-    while d <= arcs[-1] and (d - corner_arc) <= walk_radius + 1e-6:
-        px, py = _point_at_arc(edge_points, arcs, d)
-        pins.append({'x': px, 'y': py, 'side': side, 'corner': False})
-        d += spacing
-
-
 def _nearest_on_polyline(points, target):
     """Nearest point on a polyline (including segment interiors) to target."""
     if not points:
@@ -314,9 +269,12 @@ def _nearest_on_polyline(points, target):
     return best
 
 
-def _insert_if_not_covered(pins, x, y, side, min_dist):
+def _insert_if_not_covered(pins, x, y, side, min_dist, arc_pos=None):
     """Add a pin at (x, y) if no same-side pin is already within min_dist."""
     for p in pins:
         if p['side'] == side and math.hypot(p['x'] - x, p['y'] - y) < min_dist:
             return
-    pins.append({'x': x, 'y': y, 'side': side, 'corner': False})
+    pin = {'x': x, 'y': y, 'side': side, 'corner': False}
+    if arc_pos is not None:
+        pin['arc'] = arc_pos
+    pins.append(pin)

@@ -67,10 +67,8 @@ class Plait(LaceElement):
             yield (hx, hy, dx, dy, state, ep_id)
 
     def flip_direction(self, endpoint_id):
-        if endpoint_id == 'start':
-            self.direction_start = 'exit' if self.direction_start == 'entry' else 'entry'
-        elif endpoint_id == 'end':
-            self.direction_end = 'exit' if self.direction_end == 'entry' else 'entry'
+        self.direction_start = 'exit' if self.direction_start == 'entry' else 'entry'
+        self.direction_end   = 'exit' if self.direction_end   == 'entry' else 'entry'
 
     def toggle_picot(self, t: float, side: int):
         """Add a picot at (t, side) if absent; remove it if already present."""

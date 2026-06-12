@@ -15,6 +15,7 @@ from app.tools.plait_tool import PlaitTool
 from app.tools.leaf_tally_tool import LeafTallyTool
 from app.tools.node_tool import NodeTool
 from app.tools.pair_flow_tool import PairFlowTool
+from app.thread_layer_item import ThreadLayerItem
 
 
 class _GridItem(QGraphicsItem):
@@ -97,6 +98,10 @@ class LaceCanvas(QGraphicsView):
         # Derived: crossings auto-computed from trail centerline intersections.
         # Each entry: (Crossing, CrossingItem).  Never saved, never in undo stack.
         self._crossings = []
+
+        # Thread layer (Phase B): derived, not saved, toggled with W.
+        self._thread_layer = ThreadLayerItem()
+        self._scene.addItem(self._thread_layer)
 
         self._initial_fit_done = False
 
@@ -232,6 +237,7 @@ class LaceCanvas(QGraphicsView):
         for _, item in self._crossings:
             self._scene.removeItem(item)
         self._crossings.clear()
+        self._thread_layer.set_paths([])
         self._undo_stack.clear()
 
     def undo_stack(self):
@@ -389,6 +395,7 @@ class LaceCanvas(QGraphicsView):
             self._scene.addItem(item)
             self.add_element(element, item)
         self.recompute_crossings()
+        self.recompute_threads()
 
     def node_tool(self):
         return self._node_tool
@@ -408,6 +415,7 @@ class LaceCanvas(QGraphicsView):
     def _on_undo_redo(self):
         """Rebuild tool handles + derived state after any undo/redo."""
         self.recompute_crossings()
+        self.recompute_threads()
         if self._current_tool is self._node_tool:
             self._node_tool._remove_handles()
             self._node_tool._build_handles()
@@ -510,6 +518,62 @@ class LaceCanvas(QGraphicsView):
             if changed:
                 item.update()
 
+    # ── Join ──────────────────────────────────────────────────────────────────
+
+    def can_join_selection(self):
+        """True when exactly 2 open trails are selected."""
+        from app.elements.trail import TrailItem
+        sel = [i for i in self._scene.selectedItems()
+               if isinstance(i, TrailItem) and not i.element.closed]
+        return len(sel) == 2
+
+    def join_selected_trails(self):
+        """Join two selected trails end-to-end into one trail (undo-able)."""
+        from app.elements.trail import Trail, TrailItem
+        from app.tools.select_tool import _find_trail_join
+        from app.undo_commands import JoinTrailsCommand
+        sel = [i for i in self._scene.selectedItems()
+               if isinstance(i, TrailItem) and not i.element.closed]
+        if len(sel) != 2:
+            return
+        item_a, item_b = sel
+        result = _find_trail_join(item_a.element, item_b.element)
+        if result is None:
+            return
+        wpts, cusps, sp = result
+        joined = Trail(waypoints=wpts, cusps=cusps, starting_pairs=sp, closed=False)
+        joined.free_events = list(item_a.element.free_events) + list(item_b.element.free_events)
+        joined.compute_geometry()
+        joined_item = TrailItem(joined)
+        self.undo_stack().push(
+            JoinTrailsCommand(self,
+                              item_a.element, item_a,
+                              item_b.element, item_b,
+                              joined, joined_item))
+
+    # ── Thread layer (Phase B) ────────────────────────────────────────────────
+
+    def recompute_threads(self):
+        """Retrace all pair paths and update the thread layer overlay.
+
+        No-op when the layer is hidden (saves CPU during normal editing).
+        """
+        if not self._thread_layer.isVisible():
+            return
+        from app.thread_tracer import trace_pattern
+        self._thread_layer.set_paths(trace_pattern(self))
+
+    def toggle_thread_layer(self, checked=None):
+        """Show or hide the thread layer, recomputing on first show."""
+        visible = not self._thread_layer.isVisible()
+        self._thread_layer.setVisible(visible)
+        if visible:
+            from app.thread_tracer import trace_pattern
+            self._thread_layer.set_paths(trace_pattern(self))
+
+    def thread_layer_visible(self):
+        return self._thread_layer.isVisible()
+
     # ── Grid ──────────────────────────────────────────────────────────────────
 
     def set_grid_visible(self, visible: bool):
@@ -519,11 +583,17 @@ class LaceCanvas(QGraphicsView):
 
     def zoom_in(self):
         self._zoom = min(ZOOM_MAX, self._zoom * ZOOM_STEP)
-        self._update_transform()
+        self._zoom_anchored_to_center()
 
     def zoom_out(self):
         self._zoom = max(ZOOM_MIN, self._zoom / ZOOM_STEP)
+        self._zoom_anchored_to_center()
+
+    def _zoom_anchored_to_center(self):
+        old = self.transformationAnchor()
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self._update_transform()
+        self.setTransformationAnchor(old)
 
     def fit_page(self):
         """Zoom so the full page is visible with a small margin."""

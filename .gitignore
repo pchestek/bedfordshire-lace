@@ -32,3 +32,8 @@ Thumbs.db
 .pytest_cache/
 htmlcov/
 .coverage
+
+# Exports and scratch test patterns
+*.pdf
+*.svg
+*.blace

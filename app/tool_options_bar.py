@@ -1,7 +1,40 @@
 from PySide6.QtWidgets import (
     QWidget, QHBoxLayout, QLabel, QSpinBox, QDoubleSpinBox, QStackedWidget,
+    QPushButton,
 )
 from PySide6.QtCore import Qt, Signal
+
+
+class _SelectPage(QWidget):
+    """Options bar content for the Select tool."""
+
+    join_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 0, 8, 0)
+        layout.setSpacing(8)
+
+        lbl = QLabel(
+            "Select — click: select  |  Tab: cycle  |  Alt+click: cycle overlapping  |  "
+            "Shift+click: add/remove  |  [ / ]: rotate 5°  |  arrows: nudge  |  Ctrl+D: duplicate")
+        lbl.setStyleSheet("color: #606060; font-size: 9pt;")
+        layout.addWidget(lbl)
+
+        self._join_btn = QPushButton("Join  [J]")
+        self._join_btn.setFixedHeight(22)
+        self._join_btn.setEnabled(False)
+        self._join_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._join_btn.setToolTip(
+            "Join two selected trails end-to-end into one trail  [J]")
+        self._join_btn.clicked.connect(self.join_requested)
+        layout.addWidget(self._join_btn)
+
+        layout.addStretch()
+
+    def set_join_enabled(self, enabled: bool):
+        self._join_btn.setEnabled(enabled)
 
 
 class _BlankPage(QWidget):
@@ -125,31 +158,35 @@ class ToolOptionsBar(QWidget):
         self._stack = QStackedWidget()
         outer.addWidget(self._stack)
 
-        # Index 0 — generic label page (select, pan, …)
+        # Index 0 — select page (has Join button)
+        self._select_page = _SelectPage()
+        self._stack.addWidget(self._select_page)     # index 0
+
+        # Index 1 — generic label page (pan, pair_flow, …)
         self._generic_page = QWidget()
         gl = QHBoxLayout(self._generic_page)
         gl.setContentsMargins(8, 0, 8, 0)
-        self._label = QLabel("Select — click to select elements")
+        self._label = QLabel("")
         self._label.setStyleSheet("color: #606060; font-size: 9pt;")
         gl.addWidget(self._label)
         gl.addStretch()
-        self._stack.addWidget(self._generic_page)   # index 0
+        self._stack.addWidget(self._generic_page)    # index 1
 
-        # Index 1 — trail page
+        # Index 2 — trail page
         self._trail_page = _TrailPage()
-        self._stack.addWidget(self._trail_page)      # index 1
+        self._stack.addWidget(self._trail_page)      # index 2
 
-        # Index 2 — plait page
+        # Index 3 — plait page
         self._plait_page = _PlaitPage()
-        self._stack.addWidget(self._plait_page)      # index 2
+        self._stack.addWidget(self._plait_page)      # index 3
 
-        # Index 3 — leaf tally page
+        # Index 4 — leaf tally page
         self._leaf_tally_page = _LeafTallyPage()
-        self._stack.addWidget(self._leaf_tally_page)  # index 3
+        self._stack.addWidget(self._leaf_tally_page) # index 4
 
-        # Index 4 — node page
+        # Index 5 — node page
         self._node_page = _NodePage()
-        self._stack.addWidget(self._node_page)        # index 4
+        self._stack.addWidget(self._node_page)       # index 5
 
         self._stack.setCurrentIndex(0)
 
@@ -157,27 +194,32 @@ class ToolOptionsBar(QWidget):
 
     def set_tool(self, tool_name: str):
         """Update the bar when the active tool changes."""
-        if tool_name == "trail":
-            self._stack.setCurrentIndex(1)
+        if tool_name == "select":
+            self._stack.setCurrentIndex(0)
             return
-        if tool_name == "plait":
+        if tool_name == "trail":
             self._stack.setCurrentIndex(2)
             return
-        if tool_name == "leaf_tally":
+        if tool_name == "plait":
             self._stack.setCurrentIndex(3)
             return
-        if tool_name == "node":
+        if tool_name == "leaf_tally":
             self._stack.setCurrentIndex(4)
             return
+        if tool_name == "node":
+            self._stack.setCurrentIndex(5)
+            return
 
-        self._stack.setCurrentIndex(0)
+        self._stack.setCurrentIndex(1)
         labels = {
-            "select":    "Select — click: select  |  Tab: cycle all  |  Alt+click: cycle overlapping  |  Shift+click: add/remove  |  [ / ]: rotate 5°  |  Shift+[ / ]: rotate 45°  |  arrows: nudge  |  Shift+arrows: micro nudge  |  Ctrl+D: duplicate",
             "pan":       "Pan — drag to scroll the canvas  |  H: hold for temporary pan",
             "pair_flow": "Pair Flow — click pin: focus  |  + / =: add pair  |  −: cut pair  |  0 / Del: clear  |  click ▶ marker: flip direction  |  Esc: unfocus",
         }
         self._label.setText(
             labels.get(tool_name, tool_name.replace("_", " ").title()))
+
+    def select_page(self) -> _SelectPage:
+        return self._select_page
 
     def trail_page(self) -> _TrailPage:
         return self._trail_page

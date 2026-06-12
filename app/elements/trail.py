@@ -65,6 +65,12 @@ class Trail(LaceElement):
         self.half_width    = 0.0
         self.pin_positions = []
         self.free_events   = []  # see class docstring; Stage 12 free adds/cuts
+        # Worker visiting order (list of (x, y)) in start→end direction, with
+        # pins reused where a sharp corner makes the worker turn at the same pin
+        # 2–3 times.  Set by trail_edge_pinholes for single-piece trails; None
+        # for multi-piece (figure-8 / variable-width) where the tracer derives
+        # the order from pin_positions instead.
+        self.worker_order  = None
 
     # ------------------------------------------------------------------
     # Geometry computation
@@ -77,6 +83,7 @@ class Trail(LaceElement):
         self.centerline    = []
         self.half_width    = 0.0
         self.pin_positions = []
+        self.worker_order  = None
 
         if len(self.waypoints) < 2:
             return
@@ -135,7 +142,7 @@ class Trail(LaceElement):
             if len(self.left_edge) == 1 and len(self.right_edge) == 1:
                 # Single-piece edges (the common case): use the full
                 # centreline-projection algorithm with cusp forcing.
-                self.pin_positions = trail_edge_pinholes(
+                self.pin_positions, self.worker_order = trail_edge_pinholes(
                     self.left_edge[0], self.right_edge[0],
                     PIN_SPACING_MM, segs, half_width,
                     cusps=self.cusps, closed=self.closed)
@@ -166,12 +173,13 @@ class Trail(LaceElement):
                                          start_offset=PIN_SPACING_MM / 2.0)
                     _DEDUP_SQ = (PIN_SPACING_MM * 0.55) ** 2
 
-                    def _add_pin(buf, x, y, side):
+                    def _add_pin(buf, x, y, side, arc_pos):
                         for p in buf:
                             if p['side'] == side and \
                                     (p['x']-x)**2 + (p['y']-y)**2 < _DEDUP_SQ:
                                 return
-                        buf.append({'x': x, 'y': y, 'side': side, 'corner': False})
+                        buf.append({'x': x, 'y': y, 'side': side, 'corner': False,
+                                    'arc': arc_pos})
 
                     pins = []
                     for i_s, (pt, _) in enumerate(cl_a):
@@ -180,14 +188,14 @@ class Trail(LaceElement):
                         if pi < len(self.left_edge):
                             px, py = _nearest_on_polyline(
                                 self.left_edge[pi], (float(pt[0]), float(pt[1])))
-                            _add_pin(pins, px, py, 'a')
+                            _add_pin(pins, px, py, 'a', d)
                     for i_s, (pt, _) in enumerate(cl_b):
                         d = PIN_SPACING_MM / 2.0 + i_s * PIN_SPACING_MM
                         pi = _piece_idx(d)
                         if pi < len(self.right_edge):
                             px, py = _nearest_on_polyline(
                                 self.right_edge[pi], (float(pt[0]), float(pt[1])))
-                            _add_pin(pins, px, py, 'b')
+                            _add_pin(pins, px, py, 'b', d)
                     self.pin_positions = pins
                 else:
                     # Figure-8 or other self-intersection: centreline projection
@@ -290,11 +298,9 @@ class Trail(LaceElement):
             yield (hx, hy, dx, dy, state, ep_id)
 
     def flip_direction(self, endpoint_id):
-        """Toggle the working-order direction at the given endpoint."""
-        if endpoint_id == 'start':
-            self.direction_start = 'exit' if self.direction_start == 'entry' else 'entry'
-        elif endpoint_id == 'end':
-            self.direction_end = 'exit' if self.direction_end == 'entry' else 'entry'
+        """Flip the working direction of the whole trail (both ends swap together)."""
+        self.direction_start = 'exit' if self.direction_start == 'entry' else 'entry'
+        self.direction_end   = 'exit' if self.direction_end   == 'entry' else 'entry'
 
     # ------------------------------------------------------------------
 

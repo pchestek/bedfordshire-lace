@@ -2,6 +2,36 @@ import copy
 import math
 from math import cos, sin, radians
 
+def _find_trail_join(trail_a, trail_b):
+    """
+    Given two open trails, find the closest pair of endpoints across all
+    four orientations and return (joined_waypoints, joined_cusps, starting_pairs).
+    Always returns a result for any two trails with ≥ 2 waypoints each.
+    Returns None only if either trail is too short.
+
+    Orientations tried:
+      a_end  → b_start : append b to a
+      a_end  → b_end   : append reversed-b to a
+      b_end  → a_start : append a to b
+      a_start → b_start: prepend reversed-a to b
+    """
+    a, ac = trail_a.waypoints, trail_a.cusps
+    b, bc = trail_b.waypoints, trail_b.cusps
+    if len(a) < 2 or len(b) < 2:
+        return None
+
+    def d(p, q):
+        return math.hypot(p[0] - q[0], p[1] - q[1])
+
+    options = [
+        (d(a[-1], b[0]),  a[:-1] + b,                 ac[:-1] + bc,                 trail_a.starting_pairs),
+        (d(a[-1], b[-1]), a[:-1] + list(reversed(b)), ac[:-1] + list(reversed(bc)), trail_a.starting_pairs),
+        (d(b[-1], a[0]),  b[:-1] + a,                 bc[:-1] + ac,                 trail_b.starting_pairs),
+        (d(a[0],  b[0]),  list(reversed(a)) + b[1:],  list(reversed(ac)) + bc[1:],  trail_b.starting_pairs),
+    ]
+    best = min(options, key=lambda x: x[0])
+    return best[1], best[2], best[3]
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QGraphicsView, QGraphicsItem
 
@@ -141,6 +171,9 @@ class SelectTool(BaseTool):
                 event.accept()   # consumed — don't scroll canvas
             else:
                 event.ignore()   # nothing selected — let canvas scroll
+        elif key == Qt.Key.Key_J and event.modifiers() == Qt.KeyboardModifier.NoModifier:
+            self._canvas.join_selected_trails()
+            event.accept()
         elif key in (Qt.Key.Key_D,) and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             self._duplicate_selected()
             event.accept()
@@ -436,9 +469,11 @@ class SelectTool(BaseTool):
             return
 
         # Propagate to connected (unmoved) elements.
-        # Plaits and leaf tallies: move only the endpoint(s) that touched a moved pin,
-        # so the other end stays anchored to whatever it was connected to.
-        # Trails: move the whole item if any pin matches (trails are rigid).
+        # Plaits and leaf tallies: move only the endpoint(s) that touched a moved
+        # pin, so the other end stays anchored to whatever it was connected to.
+        # Trails are NOT dragged by proximity — two trails that merely touch are
+        # independent (user 2026-06-11); to move them together the user joins them
+        # into one trail.  So only plait/tally connectors follow a moved trail.
         moved_set = {item for item, _, _, _ in moved}
         for item in all_items:
             if item in moved_set:
@@ -475,17 +510,5 @@ class SelectTool(BaseTool):
                     item._build()
                     item.update()
 
-            else:
-                # Trail (or future element types): move whole item if any pin matches
-                item_pins = item.pin_positions()
-                if not item_pins:
-                    continue
-                for _, dx, dy, old_pins in moved:
-                    if any(
-                        math.hypot(ix - ox, iy - oy) < _CONNECTED_SNAP_MM
-                        for ox, oy in old_pins
-                        for ix, iy in item_pins
-                    ):
-                        item.setPos(dx, dy)
-                        item.apply_move()
-                        break
+            # Trails (the remaining `else` case) are intentionally not
+            # propagated to — see the note above.

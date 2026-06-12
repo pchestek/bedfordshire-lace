@@ -11,6 +11,10 @@ from collections import Counter
 from shapely.geometry import LineString, Point, MultiPoint
 from shapely.ops import unary_union
 
+# Intersection within this distance of a trail's centerline endpoint is treated
+# as a junction (two trails meeting tip-to-tip), not a crossing.
+_ENDPOINT_MM = 2.0
+
 
 def find_centerline_intersections(trails):
     """Return all centerline intersection points (pair + self).
@@ -41,6 +45,13 @@ def find_centerline_intersections(trails):
                 continue
             for pt in _iter_points(li.intersection(lj)):
                 P = (pt.x, pt.y)
+                # Skip endpoint junctions: two trails meeting tip-to-tip
+                # are connected, not crossing.  An intersection within
+                # _ENDPOINT_MM of either trail's centerline endpoint is a
+                # junction and must not suppress pins.
+                if (_near_endpoint(trails[i].centerline, P, _ENDPOINT_MM) or
+                        _near_endpoint(trails[j].centerline, P, _ENDPOINT_MM)):
+                    continue
                 dir_a = _polyline_direction_at(trails[i].centerline, P)
                 dir_b = _polyline_direction_at(trails[j].centerline, P)
                 if dir_a is None or dir_b is None:
@@ -114,6 +125,17 @@ def _polyline_direction_at(centerline, P):
     return best_dir
 
 
+def _near_endpoint(centerline, P, threshold):
+    """True if P is within *threshold* mm of either end of *centerline*."""
+    if not centerline:
+        return False
+    px, py = P
+    for ex, ey in (centerline[0], centerline[-1]):
+        if math.hypot(px - ex, py - ey) < threshold:
+            return True
+    return False
+
+
 def _is_real_crossing(dir_a, dir_b):
     """Reject near-parallel pseudo-crossings (trails brushing rather than crossing)."""
     return abs(dir_a[0] * dir_b[1] - dir_a[1] * dir_b[0]) >= 0.05
@@ -182,50 +204,3 @@ def _two_directions_through(centerline, P, eps=0.05):
         if len(directions) >= 2:
             break
     return directions
-
-
-def _to_linestring(centerline):
-    if not centerline or len(centerline) < 2:
-        return None
-    return LineString(centerline)
-
-
-def _iter_points(geom):
-    """Yield Point objects from any Shapely intersection result.
-
-    LineString / MultiLineString intersections (parallel overlap) are skipped —
-    not a realistic case for trail centerlines.
-    """
-    if geom.is_empty:
-        return
-    if isinstance(geom, Point):
-        yield geom
-    elif isinstance(geom, MultiPoint):
-        for p in geom.geoms:
-            yield p
-    elif geom.geom_type == 'GeometryCollection':
-        for g in geom.geoms:
-            yield from _iter_points(g)
-
-
-def _polyline_direction_at(centerline, P):
-    """Unit tangent vector of the polyline at the point on it nearest to P."""
-    px, py = P
-    best_d2 = float('inf')
-    best_dir = None
-    for k in range(len(centerline) - 1):
-        ax, ay = centerline[k]
-        bx, by = centerline[k + 1]
-        dx, dy = bx - ax, by - ay
-        seg_sq = dx * dx + dy * dy
-        if seg_sq < 1e-12:
-            continue
-        t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / seg_sq))
-        qx = ax + t * dx
-        qy = ay + t * dy
-        d2 = (px - qx) ** 2 + (py - qy) ** 2
-        if d2 < best_d2:
-            best_d2 = d2
-            n = math.hypot(dx, dy)
-            best_dir = (dx / n, dy / n) if n > 1e-9 else None
-    return best_dir
