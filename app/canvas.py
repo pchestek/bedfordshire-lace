@@ -72,6 +72,7 @@ class LaceCanvas(QGraphicsView):
     cursor_moved = Signal(float, float)  # (x_mm, y_mm)
     zoom_changed = Signal(float)         # zoom factor
     tool_changed = Signal(str)           # tool name, emitted on every tool switch
+    warnings_changed = Signal(list)      # [{'x','y','message'}], junction validation
 
     def __init__(self, parent=None):
         scene = QGraphicsScene()
@@ -102,6 +103,11 @@ class LaceCanvas(QGraphicsView):
         # Thread layer (Phase B): derived, not saved, toggled with W.
         self._thread_layer = ThreadLayerItem()
         self._scene.addItem(self._thread_layer)
+
+        # Junction pair-count warnings (Phase C): derived, not saved, always shown.
+        from app.junction_warning_item import JunctionWarningItem
+        self._warning_layer = JunctionWarningItem()
+        self._scene.addItem(self._warning_layer)
 
         self._initial_fit_done = False
 
@@ -238,6 +244,7 @@ class LaceCanvas(QGraphicsView):
             self._scene.removeItem(item)
         self._crossings.clear()
         self._thread_layer.set_paths([])
+        self._warning_layer.set_warnings([])
         self._undo_stack.clear()
 
     def undo_stack(self):
@@ -396,6 +403,7 @@ class LaceCanvas(QGraphicsView):
             self.add_element(element, item)
         self.recompute_crossings()
         self.recompute_threads()
+        self.recompute_warnings()
 
     def node_tool(self):
         return self._node_tool
@@ -416,6 +424,7 @@ class LaceCanvas(QGraphicsView):
         """Rebuild tool handles + derived state after any undo/redo."""
         self.recompute_crossings()
         self.recompute_threads()
+        self.recompute_warnings()
         if self._current_tool is self._node_tool:
             self._node_tool._remove_handles()
             self._node_tool._build_handles()
@@ -573,6 +582,20 @@ class LaceCanvas(QGraphicsView):
 
     def thread_layer_visible(self):
         return self._thread_layer.isVisible()
+
+    # ── Junction warnings (Phase C) ───────────────────────────────────────────
+
+    def recompute_warnings(self):
+        """Re-validate junction pair counts and update the warning overlay.
+
+        Cheap (no heavy geometry), so it runs on every edit regardless of the
+        thread-layer toggle.  Returns the warnings list (for a future panel).
+        """
+        from app.junctions import validate_canvas
+        warnings = validate_canvas(self)
+        self._warning_layer.set_warnings(warnings)
+        self.warnings_changed.emit(warnings)
+        return warnings
 
     # ── Grid ──────────────────────────────────────────────────────────────────
 

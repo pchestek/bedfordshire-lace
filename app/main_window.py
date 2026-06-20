@@ -144,6 +144,13 @@ class MainWindow(QMainWindow):
         self._act_thread_layer.setCheckable(True)
         self._act_thread_layer.triggered.connect(self._toggle_thread_layer)
 
+        # Junction warnings panel (Phase C) — dock + View-menu toggle.
+        from app.junction_warning_panel import JunctionWarningPanel
+        self._warning_panel = JunctionWarningPanel(self._canvas, self)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self._warning_panel)
+        self._canvas.warnings_changed.connect(self._warning_panel.set_warnings)
+        view_menu.addAction(self._warning_panel.toggleViewAction())
+
         view_menu.addSeparator()
         self._act_grid = view_menu.addAction("&Grid")
         self._act_grid.setCheckable(True)

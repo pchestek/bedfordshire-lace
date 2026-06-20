@@ -77,7 +77,7 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
     rows = sample_uniform(segs, half_step, n_dense=50, start_offset=0.0)
 
     cinfo = _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
-                              left_edge, right_edge)
+                              left_edge, right_edge, closed=closed)
 
     pins = []
     worker = []                 # list of pin-dict references (resolved at end)
@@ -124,8 +124,15 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
     # Put a pin exactly at each outer (convex) spike tip so the worker has a
     # turning pin there, and snap end pins to the edge caps for endpoint cusps.
     for cu in cinfo:
-        edge = left_edge if cu['outer'] == 'a' else right_edge
-        sx, sy = _nearest_on_polyline(edge, cu['spike'])
+        # Snap the nearest outer pin to the spike tip.  Project the spike mitre
+        # onto whichever edge it actually lies on — NOT the one named after the
+        # outer pin side: on a closed trail the buffer-based left/right edges can
+        # be swapped relative to the pin sides, so trusting the name puts the
+        # apex pin on the inner ring and leaves the spike bare.
+        ca = _nearest_on_polyline(left_edge, cu['spike'])
+        cb = _nearest_on_polyline(right_edge, cu['spike'])
+        spx, spy = cu['spike']
+        sx, sy = ca if ((ca[0]-spx)**2 + (ca[1]-spy)**2) <= ((cb[0]-spx)**2 + (cb[1]-spy)**2) else cb
         _snap_nearest_pin(pins, cu['outer'], cu['x'], cu['y'], sx, sy)
 
     if not closed and cusps and left_edge and right_edge:
@@ -147,8 +154,8 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 def _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
-                      left_edge, right_edge):
-    """For each interior cusp, return the data the row-walk needs to round it:
+                      left_edge, right_edge, closed=False):
+    """For each cusp, return the data the row-walk needs to round it:
 
         {'x','y'      : cusp waypoint position,
          'inner'      : 'a' or 'b' — the concave edge (folds; pins collapse),
@@ -164,16 +171,24 @@ def _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
     info = []
     if not cusps:
         return info
-    for i in range(len(segs) - 1):
-        if not (i + 1 < len(cusps) and cusps[i + 1]):
+    # (in_seg, out_seg, waypoint) for each interior corner.  An interior cusp at
+    # waypoint w sits between seg w-1 (incoming) and seg w (outgoing).  For a
+    # closed trail also include the CLOSING corner at waypoint 0, which sits
+    # between the last (wrap-around) segment and seg 0 — the old loop skipped it,
+    # so a cusp at a closed trail's start point got no apex pin.
+    corners = [(i, i + 1, i + 1) for i in range(len(segs) - 1)]
+    if closed and len(segs) >= 2:
+        corners.append((len(segs) - 1, 0, 0))
+    for in_seg, out_seg, wp in corners:
+        if not (wp < len(cusps) and cusps[wp]):
             continue
-        pt = segs[i][3]
-        ix = float(segs[i][3][0]) - float(segs[i][0][0])
-        iy = float(segs[i][3][1]) - float(segs[i][0][1])
+        pt = segs[in_seg][3]
+        ix = float(segs[in_seg][3][0]) - float(segs[in_seg][0][0])
+        iy = float(segs[in_seg][3][1]) - float(segs[in_seg][0][1])
         n = math.hypot(ix, iy)
         d_in = (ix / n, iy / n) if n > 1e-9 else (1.0, 0.0)
-        ox = float(segs[i + 1][3][0]) - float(segs[i + 1][0][0])
-        oy = float(segs[i + 1][3][1]) - float(segs[i + 1][0][1])
+        ox = float(segs[out_seg][3][0]) - float(segs[out_seg][0][0])
+        oy = float(segs[out_seg][3][1]) - float(segs[out_seg][0][1])
         n = math.hypot(ox, oy)
         d_out = (ox / n, oy / n) if n > 1e-9 else (1.0, 0.0)
 
@@ -181,12 +196,24 @@ def _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
         if abs(cross) < 1e-3:
             continue   # straight-through; not a real corner
         turn = math.acos(max(-1.0, min(1.0, d_in[0] * d_out[0] + d_in[1] * d_out[1])))
-        inner = 'b' if cross < 0 else 'a'
-        outer = 'a' if inner == 'b' else 'b'
-        notch = _compute_offset_corner(float(pt[0]), float(pt[1]), d_in, d_out,
-                                       half_width, positive=(inner == 'a'))
-        spike = _compute_offset_corner(float(pt[0]), float(pt[1]), d_in, d_out,
-                                       half_width, positive=(outer == 'a'))
+
+        # Determine which edge is concave (the NOTCH, inner) vs convex (the SPIKE,
+        # outer) by GEOMETRY, not a cross-product sign — the sign flips with the
+        # trail's winding (open vs closed CW/CCW) and mis-assigned the spike on
+        # closed loops.  The change-of-direction vector (d_out - d_in) points into
+        # the concave side, so the mitre corner more aligned with it is the notch.
+        mitre_a = _compute_offset_corner(float(pt[0]), float(pt[1]), d_in, d_out,
+                                         half_width, positive=True)
+        mitre_b = _compute_offset_corner(float(pt[0]), float(pt[1]), d_in, d_out,
+                                         half_width, positive=False)
+        tvx, tvy = d_out[0] - d_in[0], d_out[1] - d_in[1]
+        dot_a = (mitre_a[0] - float(pt[0])) * tvx + (mitre_a[1] - float(pt[1])) * tvy
+        dot_b = (mitre_b[0] - float(pt[0])) * tvx + (mitre_b[1] - float(pt[1])) * tvy
+        if dot_a >= dot_b:
+            inner, notch, spike = 'a', mitre_a, mitre_b
+        else:
+            inner, notch, spike = 'b', mitre_b, mitre_a
+        outer = 'b' if inner == 'a' else 'a'
         zone = half_width * math.tan(turn / 2.0) + pin_spacing_mm * 0.5
         info.append({'x': float(pt[0]), 'y': float(pt[1]),
                      'inner': inner, 'outer': outer,
