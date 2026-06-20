@@ -108,6 +108,9 @@ class LaceCanvas(QGraphicsView):
         from app.junction_warning_item import JunctionWarningItem
         self._warning_layer = JunctionWarningItem()
         self._scene.addItem(self._warning_layer)
+        self._flash_timer = None      # blink timer for flash_junction
+        self._flash_pos = None
+        self._flash_count = 0
 
         self._initial_fit_done = False
 
@@ -596,6 +599,32 @@ class LaceCanvas(QGraphicsView):
         self._warning_layer.set_warnings(warnings)
         self.warnings_changed.emit(warnings)
         return warnings
+
+    def flash_junction(self, x, y):
+        """Centre the view on (x, y) and blink a highlight ring there.
+
+        Used by the warnings panel so clicking an entry makes its junction
+        unmistakable — two similarly-worded warnings point to different spots.
+        """
+        from PySide6.QtCore import QTimer
+        self.centerOn(x, y)
+        self._flash_pos = (x, y)
+        self._flash_count = 6                      # 6 toggles @160ms ≈ 3 blinks
+        if self._flash_timer is None:
+            self._flash_timer = QTimer(self)
+            self._flash_timer.setInterval(160)
+            self._flash_timer.timeout.connect(self._flash_tick)
+        self._warning_layer.set_flash(self._flash_pos)
+        self._flash_timer.start()
+
+    def _flash_tick(self):
+        self._flash_count -= 1
+        if self._flash_count <= 0:
+            self._flash_timer.stop()
+            self._warning_layer.set_flash(None)
+        else:
+            self._warning_layer.set_flash(
+                self._flash_pos if self._flash_count % 2 == 0 else None)
 
     # ── Grid ──────────────────────────────────────────────────────────────────
 

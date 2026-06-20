@@ -12,12 +12,14 @@ from PySide6.QtWidgets import QGraphicsItem
 from app import render_state
 
 _R_MM = 1.8
+_FLASH_R_MM = 4.5             # highlight ring shown when a warning is clicked
 
 
 class JunctionWarningItem(QGraphicsItem):
     def __init__(self):
         super().__init__()
         self._warnings = []           # [{'x', 'y', 'message'}]
+        self._flash = None            # (x, y) of a momentarily-highlighted junction
         self.setZValue(45)            # above thread layer (10), below selection (50)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
@@ -27,22 +29,40 @@ class JunctionWarningItem(QGraphicsItem):
         self._warnings = list(warnings)
         self.update()
 
+    def set_flash(self, pos):
+        """Show (pos=(x,y)) or hide (pos=None) the click highlight ring."""
+        self.prepareGeometryChange()
+        self._flash = pos
+        self.update()
+
     def shape(self):
         return QPainterPath()          # click-through
 
     def boundingRect(self) -> QRectF:
-        if not self._warnings:
+        pts = [(w['x'], w['y']) for w in self._warnings]
+        if self._flash is not None:
+            pts.append(self._flash)
+        if not pts:
             return QRectF()
-        xs = [w['x'] for w in self._warnings]
-        ys = [w['y'] for w in self._warnings]
-        m = _R_MM + 1.0
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        m = _FLASH_R_MM + 1.0
         return QRectF(min(xs) - m, min(ys) - m,
                       max(xs) - min(xs) + 2 * m, max(ys) - min(ys) + 2 * m)
 
     def paint(self, painter, option, widget=None):
-        if render_state.output_rendering or not self._warnings:
+        if render_state.output_rendering:
             return
         painter.setRenderHint(painter.RenderHint.Antialiasing, True)
+
+        if self._flash is not None:
+            pen = QPen(QColor('#00a8ff'), 0.9)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(*self._flash), _FLASH_R_MM, _FLASH_R_MM)
+
+        if not self._warnings:
+            return
         painter.setPen(QPen(QColor('#7a0014'), 0.3))
         painter.setBrush(QBrush(QColor(220, 0, 32, 235)))
         for w in self._warnings:

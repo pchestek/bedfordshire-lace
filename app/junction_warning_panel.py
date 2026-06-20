@@ -38,4 +38,4 @@ class JunctionWarningPanel(QDockWidget):
     def _on_item(self, item):
         pos = item.data(Qt.ItemDataRole.UserRole)
         if pos is not None:
-            self._canvas.centerOn(pos[0], pos[1])
+            self._canvas.flash_junction(pos[0], pos[1])
