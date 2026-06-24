@@ -404,6 +404,7 @@ class LaceCanvas(QGraphicsView):
                 continue
             self._scene.addItem(item)
             self.add_element(element, item)
+        self.recompute_connector_widths()
         self.recompute_crossings()
         self.recompute_threads()
         self.recompute_warnings()
@@ -425,6 +426,7 @@ class LaceCanvas(QGraphicsView):
 
     def _on_undo_redo(self):
         """Rebuild tool handles + derived state after any undo/redo."""
+        self.recompute_connector_widths()
         self.recompute_crossings()
         self.recompute_threads()
         self.recompute_warnings()
@@ -562,6 +564,37 @@ class LaceCanvas(QGraphicsView):
                               item_a.element, item_a,
                               item_b.element, item_b,
                               joined, joined_item))
+
+    # ── Connector auto-narrow (Phase C) ───────────────────────────────────────
+
+    def recompute_connector_widths(self):
+        """Re-derive each trail's implicit width events from connector
+        attachments and recompute the affected trails' geometry (auto-narrow).
+
+        Deterministic single pass: clear implicit events and recompute every
+        trail at full width, detect mid-edge attachments against those pins,
+        then set the implicit events and recompute only the trails that have
+        any.  Closed trails ignore width events (Phase A limitation), so they
+        recolour but do not narrow.
+        """
+        from app.elements.trail import Trail
+        from app.thread_tracer import connector_trail_events
+
+        trail_items = {}
+        for elem, item in self._elements:
+            if isinstance(elem, Trail):
+                trail_items[id(elem)] = (elem, item)
+                if elem.implicit_events:
+                    elem.implicit_events = []
+                    elem.compute_geometry()
+
+        events_by_trail = connector_trail_events(list(self._elements))
+        for tid, (elem, item) in trail_items.items():
+            ev = events_by_trail.get(tid, [])
+            if ev:
+                elem.implicit_events = ev
+                elem.compute_geometry()
+                item.update_data(elem)
 
     # ── Thread layer (Phase B) ────────────────────────────────────────────────
 

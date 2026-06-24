@@ -175,11 +175,27 @@ Milestone 3 — **crossings** as junctions; fix suppressed-pin routing.
 `_trace_two_pair` are reused. New rendering (badge + panel) and `.blace`
 persistence for junction overrides.
 
-## 11. Sub-questions to resolve during build
+## 11. Sub-questions — resolved 2026-06-23
 
-- Mid-trail transfer vs trail width: should a branch-and-return connector narrow
-  the trail, or is the attachment count-neutral? (ties into free-event model)
-- "Two nearest pairs": nearest by column position across the width, or by which
-  physical pin the connector lands next to? Define precisely.
-- Override persistence: schema for `routing_override` in `.blace`.
-- Warnings panel UX: placement, click-to-locate the junction, live update.
+- **Mid-trail transfer vs trail width → AUTO-NARROW.** A connector attachment is
+  *count-changing* on the trail: it generates an **implicit cut** on the trail
+  where the connector's pairs leave and an **implicit add** where they arrive,
+  reusing the free-event / variable-width machinery. A trail therefore genuinely
+  narrows after a plait leaves it and widens where a connector joins; a
+  branch-and-return on one trail narrows only the span between the two attach
+  pins. These implicit events are derived from the attachment (kept distinct from
+  the user's manual +N/−N free events so they don't collide), and width stays
+  physically consistent.
+- **"Two nearest pairs" → PASSIVES ONLY, WORKER STAYS.** The worker (pair index 0)
+  never leaves into a connector; it keeps weaving the trail. The connector claims
+  the **two passive pairs whose columns are nearest the attaching edge** (the
+  edge — 'a' or 'b' — that the attachment pin sits on, at that arc position).
+  Implementation note: passives are an ordered list across the width, so "nearest
+  the attaching edge" = the two passives at the end of that list corresponding to
+  the attach edge.
+- **Override persistence → DEFERRED to Milestone 2.** M1's acceptance
+  (`pair-counts.blace` flags + default recolouring) needs only default routing.
+  When overrides land, key them by a stable junction signature (sorted element
+  ids + port locations), since junctions are derived each recompute.
+- **Warnings panel UX → DONE** (committed `0dba222`): dockable bottom panel, live
+  update via `warnings_changed`, click-to-flash to locate the junction.

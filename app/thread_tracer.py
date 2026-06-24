@@ -1,21 +1,32 @@
-"""Phase B: trace worker paths through the pattern.
+"""Trace worker / pair paths through the pattern (Phase B + Phase C M1).
 
-For each element in working order, produce one PairPath per worker/pair
-showing the geometric path that pair takes through the element.
+For each element in working order, produce one PairPath per worker/pair showing
+the geometric path that pair takes through the element.
 
-Phase B scope
--------------
-- Trails       : one worker path (zigzag through all pins sorted by arc-length)
-- Plaits        : both pair paths (straight line between endpoints)
-- Leaf tallies  : both pair paths (straight line between endpoints)
-- Free events   : pair count tracked; don't affect worker geometry in Phase B
-- Connections   : pair IDs carry across connected endpoints where counts match
-- Closed trails, junctions, crossings: deferred to Phase C
+Routing model (Phase C, Milestone 1 — 2026-06-23)
+-------------------------------------------------
+Pairs flow through **junctions** (clusters of coincident element ports) rather
+than a one-to-one endpoint map.  A connector (plait / leaf tally) attached to a
+trail — at an endpoint OR mid-edge — inherits the trail's two passive pairs
+*nearest its attaching edge*; the trail's worker always stays with the trail
+(user decisions, docs/phase-c-junctions.md §11).  This makes mid-edge connectors
+recolour correctly and pairs flow continuously trail → connector → trail.
+
+Element tracing itself is unchanged from Phase B (`_trace_trail` replays the
+stored worker order; `_trace_two_pair` draws a connector's two pair paths).
+
+NOT YET DONE (next M1 step): *auto-narrow* — a connector attachment should also
+generate an implicit cut on the trail where its pairs leave and an implicit add
+where they arrive, so the trail's drawn width changes.  That needs the implicit
+events fed back into `Trail.compute_geometry` (which runs before tracing); this
+module only routes colours so far.  See docs/phase-c-junctions.md §7, §11.
 """
 import math
+from collections import deque
 from dataclasses import dataclass, field
 
 _CONN_SNAP_MM = 3.0   # matches SNAP_RADIUS_MM in trail tool
+_ENDPOINT_EPS_MM = 0.5  # a trail pin this close to waypoint[0]/[-1] is an endpoint
 
 PAIR_COLORS = [
     "#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4",
@@ -32,155 +43,264 @@ class PairPath:
     points: list = field(default_factory=list)  # [(x, y), ...]
 
 
-def trace_pattern(canvas):
-    """Return list[PairPath] for all traceable elements in the canvas."""
+# ── Route junction model ─────────────────────────────────────────────────────
+
+@dataclass
+class _RJ:
+    """A routing junction: connector ports + the trail pins that coincide.
+
+    cports: [{'elem', 'loc', 'x', 'y', 'state'}]  (plait/tally endpoints)
+    tports: [{'trail', 'x', 'y', 'side', 'kind', 'endloc'}]
+            kind ∈ {'entry', 'exit'} for a trail endpoint (with endloc
+            'start'/'end'), or 'side' for a mid-edge attachment (endloc None).
+    """
+    cports: list = field(default_factory=list)
+    tports: list = field(default_factory=list)
+
+
+def _build_junctions(elements, trails):
+    """Cluster connector endpoints (union-find by proximity); attach the nearest
+    trail pin per trail to each cluster (end OR mid-edge).  Mirrors
+    junctions.build_junctions but keeps the entry/exit/side detail tracing needs.
+    """
     from app.elements.trail import Trail
-    from app.elements.plait import Plait
-    from app.elements.leaf_tally import LeafTally
 
-    elements = list(canvas._elements)
-
-    # ── Collect direction endpoints ───────────────────────────────────────────
-    # ep_info: (id(elem), ep_id) → (elem, ep_id, x, y, state)
-    ep_info = {}
+    cports = []
     for elem, _item in elements:
+        if isinstance(elem, Trail):
+            continue
         fn = getattr(elem, 'direction_endpoints', None)
         if fn is None:
             continue
-        for x, y, _dx, _dy, state, ep_id in fn():
-            ep_info[(id(elem), ep_id)] = (elem, ep_id, float(x), float(y), state)
+        for x, y, _dx, _dy, state, loc in fn():
+            cports.append({'elem': elem, 'loc': loc,
+                           'x': float(x), 'y': float(y), 'state': state})
 
-    # ── Build connection map ──────────────────────────────────────────────────
-    # conn: key → key  (bidirectional; only endpoint pairs within snap distance)
-    #
-    # Trail↔trail proximity does NOT create a connection: two separate trails
-    # that merely touch must keep independent worker colours (user 2026-06-11).
-    # To make pairs flow continuously from one trail into another, the user joins
-    # them (the Join button), which merges them into a single trail — so there is
-    # nothing to detect here.  Proximity attachment is still used for plaits and
-    # tallies, which legitimately attach to trail pins as connectors.
-    ep_list = list(ep_info.items())
-    conn = {}
-    for i, (ka, (ea, _eid_a, xa, ya, _sa)) in enumerate(ep_list):
-        for kb, (eb, _eid_b, xb, yb, _sb) in ep_list[i + 1:]:
-            if isinstance(ea, Trail) and isinstance(eb, Trail):
-                continue
-            if math.hypot(xa - xb, ya - yb) < _CONN_SNAP_MM:
-                conn[ka] = kb
-                conn[kb] = ka
+    parent = list(range(len(cports)))
 
-    # ── Pair count per element ────────────────────────────────────────────────
-    def pair_count(elem):
-        return elem.starting_pairs if isinstance(elem, Trail) else 2
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
 
-    # ── Find free entry endpoints ─────────────────────────────────────────────
-    # Free = state 'entry' with no upstream 'exit' connected to it.
-    free_entry_keys = []
-    for key, (elem, ep_id, x, y, state) in ep_info.items():
-        if state != 'entry':
+    def union(i, j):
+        parent[find(i)] = find(j)
+
+    for i in range(len(cports)):
+        for j in range(i + 1, len(cports)):
+            if math.hypot(cports[i]['x'] - cports[j]['x'],
+                          cports[i]['y'] - cports[j]['y']) < _CONN_SNAP_MM:
+                union(i, j)
+
+    clusters = {}
+    for i in range(len(cports)):
+        clusters.setdefault(find(i), []).append(cports[i])
+
+    junctions = []
+    for members in clusters.values():
+        rj = _RJ(cports=list(members))
+        for trail in trails:
+            tp = _nearest_trail_pin(trail, members)
+            if tp is not None:
+                px, py, side = tp
+                kind, endloc = _trail_pin_kind(trail, px, py)
+                rj.tports.append({'trail': trail, 'x': px, 'y': py,
+                                  'side': side, 'kind': kind, 'endloc': endloc})
+        junctions.append(rj)
+    return junctions
+
+
+def _nearest_trail_pin(trail, members):
+    """Closest unsuppressed (x, y, side) pin of `trail` within snap of any
+    member port, else None."""
+    best = None
+    best_d2 = _CONN_SNAP_MM ** 2
+    for p in trail.pin_positions:
+        if p.get('suppressed'):
             continue
-        if key not in conn:
-            free_entry_keys.append(key)
-        else:
-            other_state = ep_info[conn[key]][4]
-            if other_state != 'exit':
-                free_entry_keys.append(key)
+        for m in members:
+            d2 = (p['x'] - m['x']) ** 2 + (p['y'] - m['y']) ** 2
+            if d2 < best_d2:
+                best_d2 = d2
+                best = (p['x'], p['y'], p.get('side'))
+    return best
 
-    # ── Trace from free entries (BFS) ─────────────────────────────────────────
-    from collections import deque
+
+def _trail_pin_kind(trail, px, py):
+    """Classify a trail attachment pin as the trail's entry/exit endpoint or a
+    mid-edge 'side' attachment.  Returns (kind, endloc)."""
+    if not trail.closed and len(trail.waypoints) >= 2:
+        if math.hypot(px - trail.waypoints[0][0],
+                      py - trail.waypoints[0][1]) < _ENDPOINT_EPS_MM:
+            return trail.direction_start, 'start'
+        if math.hypot(px - trail.waypoints[-1][0],
+                      py - trail.waypoints[-1][1]) < _ENDPOINT_EPS_MM:
+            return trail.direction_end, 'end'
+    return 'side', None
+
+
+def _entry_loc(elem):
+    """Endpoint id of the element's 'entry' marker, or None (closed trail)."""
+    for _x, _y, _dx, _dy, state, loc in elem.direction_endpoints():
+        if state == 'entry':
+            return loc
+    return None
+
+
+def connector_trail_events(elements):
+    """Auto-narrow: derive the implicit free-events a mid-edge connector imposes
+    on a trail (docs/phase-c-junctions.md §7).
+
+    Returns {id(trail): [{'x','y','count','is_cut'}, ...]}.  Only **mid-edge**
+    ('side') attachments generate width events; endpoint attachments are handled
+    by the tracer's pair-flow (no double-count).  A connector whose endpoint is
+    an 'entry' there takes pairs OUT of the trail (cut); an 'exit' delivers pairs
+    INTO the trail (add).  Net deltas at one pin are combined.
+    """
+    from app.elements.trail import Trail
+    trails = [e for e, _ in elements if isinstance(e, Trail)]
+    out = {}
+    for j in _build_junctions(elements, trails):
+        side_tports = [tp for tp in j.tports if tp['kind'] == 'side']
+        if not side_tports:
+            continue
+        delta = sum(2 if cp['state'] == 'exit' else -2 for cp in j.cports)
+        if delta == 0:
+            continue
+        for tp in side_tports:
+            out.setdefault(id(tp['trail']), []).append(
+                {'x': tp['x'], 'y': tp['y'],
+                 'count': abs(delta), 'is_cut': delta < 0})
+    return out
+
+
+# ── Tracing ──────────────────────────────────────────────────────────────────
+
+def trace_pattern(canvas):
+    """Return list[PairPath] for all traceable elements in the canvas."""
+    from app.elements.trail import Trail
+
+    elements = list(canvas._elements)
+    trails = [e for e, _ in elements if isinstance(e, Trail)]
+    conns = [e for e, _ in elements
+             if not isinstance(e, Trail) and getattr(e, 'direction_endpoints', None)]
+
+    junctions = _build_junctions(elements, trails)
+
+    # Index: which junction touches each connector endpoint / trail endpoint.
+    conn_port_j = {}    # (id(conn), loc) -> _RJ
+    trail_end_j = {}    # (id(trail), 'start'/'end') -> _RJ
+    for j in junctions:
+        for cp in j.cports:
+            conn_port_j[(id(cp['elem']), cp['loc'])] = j
+        for tp in j.tports:
+            if tp['endloc'] is not None:
+                trail_end_j[(id(tp['trail']), tp['endloc'])] = j
 
     next_id = [0]
 
-    def fresh_ids(n):
+    def fresh(n):
         ids = list(range(next_id[0], next_id[0] + n))
         next_id[0] += n
         return ids
 
-    result = []
-    traced = set()   # id(elem)
-    active_paths = {}  # pair_id → PairPath growing at the "current tip"
-    # deque: free-entry seeds go to the back; BFS-propagated items go to the
-    # front so they are processed before leftover free entries.  This ensures
-    # that an element reached via a connection (e.g. exit-to-exit) gets the
-    # propagated pair IDs rather than fresh ones from its own free entry.
-    queue = deque()
+    pools = {}       # id(trail) -> deque of passive ids, a-side ... b-side
+    conn_ids = {}    # id(conn)  -> [pair_id, pair_id]
+    done = set()     # id(elem) traced
+    paths = []
 
-    for key in free_entry_keys:
-        elem = ep_info[key][0]
-        if id(elem) not in traced:
-            queue.append((key, fresh_ids(pair_count(elem))))
+    def _trail_entry_loc(trail):
+        if trail.closed:
+            return 'start'
+        return 'start' if trail.direction_start == 'entry' else 'end'
 
-    while queue:
-        entry_key, pair_ids = queue.popleft()
-        if entry_key not in ep_info:
-            continue
-        elem, ep_id, _x, _y, _state = ep_info[entry_key]
-        if id(elem) in traced:
-            continue
-        traced.add(id(elem))
+    def take_from_pool(trail, side, k):
+        """Pop k passive ids from the edge nearest `side` ('a' = front, 'b' =
+        back); top up with fresh ids if the pool is exhausted."""
+        dq = pools.get(id(trail))
+        out = []
+        if dq is not None:
+            for _ in range(k):
+                if not dq:
+                    break
+                out.append(dq.pop() if side == 'b' else dq.popleft())
+        if len(out) < k:
+            out += fresh(k - len(out))
+        return out
 
-        paths, exit_ids = _trace_element(elem, ep_id, pair_ids)
-        for path in paths:
-            if path.pair_id in active_paths:
-                # Continue the existing path segment: just extend its points.
-                active_paths[path.pair_id].points.extend(path.points)
+    def trace_trail(trail, force_fresh=False):
+        """Trace one trail.  Returns True if traced, False if it must wait for an
+        upstream connector that feeds its entry."""
+        eloc = _trail_entry_loc(trail)
+        inflow = []
+        if not force_fresh:
+            j = trail_end_j.get((id(trail), eloc))
+            if j:
+                for cp in j.cports:
+                    if cp['state'] == 'exit':          # connector feeds the trail
+                        if id(cp['elem']) not in done:
+                            return False               # wait for it
+                        inflow += conn_ids.get(id(cp['elem']), [])
+        n = trail.starting_pairs
+        pair_ids = (inflow + fresh(max(0, n - len(inflow))))[:n] if inflow else fresh(n)
+        p, _ = _trace_trail(trail, eloc, pair_ids)
+        paths.extend(p)
+        pools[id(trail)] = deque(pair_ids[1:])   # passives only — worker stays
+        return True
+
+    def trace_conn(conn, force_fresh=False):
+        eloc = _entry_loc(conn)
+        if eloc is None:
+            eloc = next(iter(conn.direction_endpoints()))[5]
+        j = None if force_fresh else conn_port_j.get((id(conn), eloc))
+        if j is None:
+            pair_ids = fresh(2)
+        elif j.tports:
+            tp = j.tports[0]                          # take from a trail's passives
+            if id(tp['trail']) not in done:
+                return False
+            pair_ids = take_from_pool(tp['trail'], tp['side'], 2)
+        else:
+            feeders = [cp for cp in j.cports
+                       if cp['elem'] is not conn and cp['state'] == 'exit']
+            if feeders:
+                if any(id(cp['elem']) not in done for cp in feeders):
+                    return False
+                src = []
+                for cp in feeders:
+                    src += conn_ids.get(id(cp['elem']), [])
+                pair_ids = (src + fresh(2))[:2]
             else:
-                active_paths[path.pair_id] = path
-                result.append(path)
+                pair_ids = fresh(2)
+        p, _ = _trace_two_pair(conn, eloc, pair_ids)
+        paths.extend(p)
+        conn_ids[id(conn)] = pair_ids
+        return True
 
-        exit_key = (id(elem), _opposite_ep(ep_id))
-        if exit_key in conn:
-            next_key = conn[exit_key]
-            next_elem = ep_info[next_key][0]
-            if id(next_elem) not in traced:
-                nc = pair_count(next_elem)
-                if len(exit_ids) == nc:
-                    incoming = list(exit_ids)
-                elif len(exit_ids) > nc:
-                    incoming = exit_ids[:nc]
-                else:
-                    incoming = exit_ids + fresh_ids(nc - len(exit_ids))
-                queue.append((next_key, incoming))
+    # Topological fixpoint: trace whatever is ready until nothing changes.
+    changed = True
+    while changed:
+        changed = False
+        for t in trails:
+            if id(t) not in done and trace_trail(t):
+                done.add(id(t)); changed = True
+        for c in conns:
+            if id(c) not in done and trace_conn(c):
+                done.add(id(c)); changed = True
 
-    # ── Trace any unvisited elements ─────────────────────────────────────────
-    for elem, _item in elements:
-        if id(elem) in traced:
-            continue
-        # Closed trails have no direction endpoints — trace from arc-start.
-        if isinstance(elem, Trail) and elem.closed:
-            paths, _ = _trace_trail(elem, 'start', fresh_ids(pair_count(elem)))
-            result.extend(paths)
-            traced.add(id(elem))
-            continue
-        fn = getattr(elem, 'direction_endpoints', None)
-        if fn is None:
-            continue
-        eps = list(fn())
-        if not eps:
-            continue
-        entry = next((e for e in eps if e[4] == 'entry'), eps[0])
-        _x, _y, _dx, _dy, _state, ep_id = entry
-        paths, _ = _trace_element(elem, ep_id, fresh_ids(pair_count(elem)))
-        result.extend(paths)
-        traced.add(id(elem))
+    # Break any remaining cycle / leftover with fresh ids (force, never waits).
+    for t in trails:
+        if id(t) not in done:
+            trace_trail(t, force_fresh=True); done.add(id(t))
+    for c in conns:
+        if id(c) not in done:
+            trace_conn(c, force_fresh=True); done.add(id(c))
 
-    return result
+    return paths
 
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
-
-def _opposite_ep(ep_id):
-    return {'start': 'end', 'end': 'start',
-            'pin1': 'pin2', 'pin2': 'pin1'}.get(ep_id, ep_id)
-
-
-def _trace_element(elem, entry_ep_id, pair_ids):
-    """Returns (list[PairPath], exit_pair_ids)."""
-    from app.elements.trail import Trail
-    if isinstance(elem, Trail):
-        return _trace_trail(elem, entry_ep_id, pair_ids)
-    return _trace_two_pair(elem, entry_ep_id, pair_ids)
-
+# ── Per-element tracing (unchanged from Phase B) ─────────────────────────────
 
 def _trace_trail(trail, entry_ep_id, pair_ids):
     """Worker path: the worker zigzags across the trail, strictly alternating
