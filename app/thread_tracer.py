@@ -148,33 +148,6 @@ def _entry_loc(elem):
     return None
 
 
-def connector_trail_events(elements):
-    """Auto-narrow: derive the implicit free-events a mid-edge connector imposes
-    on a trail (docs/phase-c-junctions.md §7).
-
-    Returns {id(trail): [{'x','y','count','is_cut'}, ...]}.  Only **mid-edge**
-    ('side') attachments generate width events; endpoint attachments are handled
-    by the tracer's pair-flow (no double-count).  A connector whose endpoint is
-    an 'entry' there takes pairs OUT of the trail (cut); an 'exit' delivers pairs
-    INTO the trail (add).  Net deltas at one pin are combined.
-    """
-    from app.elements.trail import Trail
-    trails = [e for e, _ in elements if isinstance(e, Trail)]
-    out = {}
-    for j in _build_junctions(elements, trails):
-        side_tports = [tp for tp in j.tports if tp['kind'] == 'side']
-        if not side_tports:
-            continue
-        delta = sum(2 if cp['state'] == 'exit' else -2 for cp in j.cports)
-        if delta == 0:
-            continue
-        for tp in side_tports:
-            out.setdefault(id(tp['trail']), []).append(
-                {'x': tp['x'], 'y': tp['y'],
-                 'count': abs(delta), 'is_cut': delta < 0})
-    return out
-
-
 # ── Tracing ──────────────────────────────────────────────────────────────────
 
 def trace_pattern(canvas):

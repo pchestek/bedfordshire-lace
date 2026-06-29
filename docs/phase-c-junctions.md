@@ -175,17 +175,38 @@ Milestone 3 — **crossings** as junctions; fix suppressed-pin routing.
 `_trace_two_pair` are reused. New rendering (badge + panel) and `.blace`
 persistence for junction overrides.
 
-## 11. Sub-questions — resolved 2026-06-23
+## 11. Sub-questions
 
-- **Mid-trail transfer vs trail width → AUTO-NARROW.** A connector attachment is
-  *count-changing* on the trail: it generates an **implicit cut** on the trail
-  where the connector's pairs leave and an **implicit add** where they arrive,
-  reusing the free-event / variable-width machinery. A trail therefore genuinely
-  narrows after a plait leaves it and widens where a connector joins; a
-  branch-and-return on one trail narrows only the span between the two attach
-  pins. These implicit events are derived from the attachment (kept distinct from
-  the user's manual +N/−N free events so they don't collide), and width stays
-  physically consistent.
+> **UPDATE 2026-06-28 — visual auto-narrow is PAUSED.** Building it (one wider /
+> narrower trail via the variable-width pipeline) exposed that the variable-width
+> code path predates Phase B and lacks two things the single-piece path has:
+> (a) a stored `worker_order`, so the thread layer fell back to the old arc-sort
+> that **fans on curves**; and (b) cusp corner-forcing, so a **sharp corner lost
+> its apex pinhole**.  Any open trail that a connector touched was pushed onto
+> that inferior path and rendered wrongly.  Decision (user, 2026-06-28): **pause
+> the visual width change, keep the junction COLOUR ROUTING** (the real M1 value).
+> When revisited, the rule is **"always narrow at a branch"** — a connector
+> leaving a trail always narrows it (never widens), with a simple
+> direction-independent rule for which end; the user did not want the
+> narrow/widen + which-end behaviour tied to manual direction markers.
+> Prerequisite for un-pausing: bring the variable-width pin path up to Phase B
+> quality (produce `worker_order` + cusp apex pins).  The committed colour
+> routing (`6483398`) and this pause are both reflected in code as of the
+> 2026-06-28 revert.
+
+The decisions below were the 2026-06-23 design; the AUTO-NARROW and
+PASSES-ONLY-direction parts are SUPERSEDED by the pause note above. Retained for
+history.
+
+- **Mid-trail transfer vs trail width → AUTO-NARROW (SUPERSEDED — paused).** A
+  connector attachment is *count-changing* on the trail: it generates an
+  **implicit cut** on the trail where the connector's pairs leave and an
+  **implicit add** where they arrive, reusing the free-event / variable-width
+  machinery. A trail therefore genuinely narrows after a plait leaves it and
+  widens where a connector joins; a branch-and-return on one trail narrows only
+  the span between the two attach pins. These implicit events are derived from
+  the attachment (kept distinct from the user's manual +N/−N free events so they
+  don't collide), and width stays physically consistent.
 - **"Two nearest pairs" → PASSIVES ONLY, WORKER STAYS.** The worker (pair index 0)
   never leaves into a connector; it keeps weaving the trail. The connector claims
   the **two passive pairs whose columns are nearest the attaching edge** (the
