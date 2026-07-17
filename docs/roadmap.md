@@ -50,13 +50,18 @@ bobbins travel through the pattern.
 
 ### Immediate plan inside Phase C (set 2026-06-28)
 
-1. **Variable-width pin pipeline** — _foundation repair, its own step._ Today a
-   trail that changes width renders wrongly: it falls onto the multi-piece pin
-   path which produces pins only — no `worker_order` (so the weave fans on
-   curves) and no cusp apex pin. Fix: make the multi-piece path produce a correct
-   `worker_order` + corner apex pins, matching the single-piece path. This is a
-   foundation, not a feature — it unblocks steps 2 **and** 3, plus the existing
-   Phase A manual-width case.
+1. **Variable-width pin pipeline** ✅ — _foundation repair, its own step_
+   (committed `646fd31`, 2026-07-16; under testing). Previously a trail that
+   changed width rendered wrongly: it fell onto the multi-piece pin path which
+   produced pins only — no `worker_order` (weave fanned on curves) and no cusp
+   apex pin. Fixed by giving the row-walk an optional arc-varying half-width
+   (`half_width_fn`) so the same algorithm serves variable-width trails, yielding
+   a correct `worker_order` + cusp apex pins. Constant-width path unchanged. This
+   is a foundation, not a feature — it unblocks steps 2 **and** 3, plus the
+   existing Phase A manual-width case. Note it does **not** re-enable narrowing;
+   that is step 2. Two related gaps surfaced during testing and are logged in
+   [known-issues.md](known-issues.md): closed-trail cusp pinpricks (#1) and
+   closed trails not supporting width change at all (#2 — bigger than step 2).
 2. **Auto-narrow (resume)** — re-add narrowing on the fixed pipeline, using the
    **"always narrow at a branch"** rule (direction-independent — a connector
    leaving a trail always narrows it, never widens). → finishes **M1**.
