@@ -177,22 +177,31 @@ persistence for junction overrides.
 
 ## 11. Sub-questions
 
-> **UPDATE 2026-06-28 — visual auto-narrow is PAUSED.** Building it (one wider /
-> narrower trail via the variable-width pipeline) exposed that the variable-width
-> code path predates Phase B and lacks two things the single-piece path has:
-> (a) a stored `worker_order`, so the thread layer fell back to the old arc-sort
-> that **fans on curves**; and (b) cusp corner-forcing, so a **sharp corner lost
-> its apex pinhole**.  Any open trail that a connector touched was pushed onto
-> that inferior path and rendered wrongly.  Decision (user, 2026-06-28): **pause
-> the visual width change, keep the junction COLOUR ROUTING** (the real M1 value).
-> When revisited, the rule is **"always narrow at a branch"** — a connector
-> leaving a trail always narrows it (never widens), with a simple
-> direction-independent rule for which end; the user did not want the
-> narrow/widen + which-end behaviour tied to manual direction markers.
-> Prerequisite for un-pausing: bring the variable-width pin path up to Phase B
-> quality (produce `worker_order` + cusp apex pins).  The committed colour
-> routing (`6483398`) and this pause are both reflected in code as of the
-> 2026-06-28 revert.
+> **UPDATE 2026-07-16 — auto-narrow RESUMED and reworked (commits `646fd31`,
+> `fa65299`); needs in-app testing.** The 2026-06-28 pause (below) is lifted.
+>
+> - **Step 1 (`646fd31`)** brought the variable-width pin path up to quality: the
+>   row-walk (`trail_edge_pinholes`) took an arc-varying `half_width_fn`, so a
+>   variable-width trail now gets a proper `worker_order` (no more fan on curves)
+>   + cusp apex pins. This was the prerequisite the pause named.
+> - **Step 2 (`fa65299`)** re-added the connector-driven width change on top.
+>
+> **Rule (corrected — direction-BASED, NOT "always narrow / direction-independent").**
+> The 2026-06-28 "always narrow, direction-independent" wording was a
+> misremembering — the reverted code (`6483398`) was already direction-based, and
+> the user reconfirmed the direction-based model on 2026-07-16: a plait/tally is a
+> transfer; where its pairs **leave** a trail the trail **narrows** (−2), where
+> they **arrive** it **widens** (+2), read from the connector's ▶ marker
+> (connector endpoint 'entry' at a trail = pairs enter the connector = trail −2;
+> 'exit' = trail +2). Deltas accumulate along the trail like manual free events.
+> Only **mid-edge** attachments step; endpoint attachments are handoffs (no step).
+>
+> **One-sided (user feedback 2026-07-16).** The width change lands on the **edge**
+> the connector attaches to; the opposite edge runs straight through. Manual
+> `±N` events stay symmetric (no attaching edge). Implemented by tracking per-edge
+> offsets `(oa, ob)` and building variable-width edges by per-point normal offset
+> (matching the pins) — see project_state.md and the `fa65299` message. Closed
+> trails still can't narrow (known-issues.md #2).
 
 The decisions below were the 2026-06-23 design; the AUTO-NARROW and
 PASSES-ONLY-direction parts are SUPERSEDED by the pause note above. Retained for

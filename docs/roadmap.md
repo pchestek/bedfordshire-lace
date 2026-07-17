@@ -39,9 +39,9 @@ bobbins travel through the pattern.
 - **Phase B — ✅** the thread layer: draw each worker's zig-zag path, colour the
   pairs.
 - **Phase C — 🔵 junctions** (where elements meet) — _current work_:
-  - **M1 — colour routing ✅ · auto-narrow ⏸ paused.** Pairs flow correctly
-    through connectors. The trail-narrowing visual was paused (see the 4-step
-    plan below) because the variable-width pin pipeline isn't finished.
+  - **M1 — colour routing ✅ · auto-narrow ✅ (needs in-app test).** Pairs flow
+    correctly through connectors; the trail now narrows/widens one-sided where a
+    connector leaves/joins (steps 1 & 2 below done, committed `646fd31`+`fa65299`).
   - **M2 — true merge / split** ⬜ (two trails become one wider trail; a trail
     splits).
   - **M3 — crossings as pair junctions** ⬜ (the 2+2 interleave at an X).
@@ -62,9 +62,16 @@ bobbins travel through the pattern.
    that is step 2. Two related gaps surfaced during testing and are logged in
    [known-issues.md](known-issues.md): closed-trail cusp pinpricks (#1) and
    closed trails not supporting width change at all (#2 — bigger than step 2).
-2. **Auto-narrow (resume)** — re-add narrowing on the fixed pipeline, using the
-   **"always narrow at a branch"** rule (direction-independent — a connector
-   leaving a trail always narrows it, never widens). → finishes **M1**.
+2. **Auto-narrow (resume)** ✅ — committed `fa65299` (2026-07-16); implemented,
+   **not yet interactively tested in-app**. Re-added narrowing on the fixed
+   pipeline. **Rule = direction-BASED** (correcting the earlier "always narrow /
+   direction-independent" idea, which the reverted code never actually did): a
+   plait/tally is a transfer — where its pairs *leave* a trail it **narrows**,
+   where they *arrive* it **widens**, read from the connector's ▶ marker; deltas
+   accumulate along the trail. **One-sided:** the change lands on the *edge* the
+   connector attaches to, opposite edge straight through (manual `±N` stay
+   symmetric). Only mid-edge attachments step; endpoints are handoffs. Finishes
+   **M1** once tested.
 3. **M2 — true merge / split** + per-junction routing-override persistence.
    (Also depends on step 1: a merged trail is variable-width.)
 4. **M3 — crossings-as-junctions** + fix `worker_order` routing through
