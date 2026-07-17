@@ -15,11 +15,14 @@ recolour correctly and pairs flow continuously trail → connector → trail.
 Element tracing itself is unchanged from Phase B (`_trace_trail` replays the
 stored worker order; `_trace_two_pair` draws a connector's two pair paths).
 
-NOT YET DONE (next M1 step): *auto-narrow* — a connector attachment should also
-generate an implicit cut on the trail where its pairs leave and an implicit add
-where they arrive, so the trail's drawn width changes.  That needs the implicit
-events fed back into `Trail.compute_geometry` (which runs before tracing); this
-module only routes colours so far.  See docs/phase-c-junctions.md §7, §11.
+Auto-narrow (Phase C Step 2, resumed 2026-07-16): `connector_trail_events`
+derives the implicit width events a mid-edge connector imposes on a trail — a
+connector taking pairs OUT cuts the trail (narrows downstream), one delivering
+pairs IN adds (widens).  `canvas.recompute_connector_widths` feeds these into
+`Trail.implicit_events` before geometry/tracing, so the trail's drawn width
+follows the pair flow.  Rides on the Step-1 variable-width pin pipeline
+(worker_order + cusp apex pins), which is why it renders correctly now.
+See docs/phase-c-junctions.md §7, §11.
 """
 import math
 from collections import deque
@@ -146,6 +149,55 @@ def _entry_loc(elem):
         if state == 'entry':
             return loc
     return None
+
+
+def _near_trail_end(trail, px, py):
+    """True if pin (px, py) is within ~one pin-spacing (arc-length) of an open
+    trail's start or end.  `_trail_pin_kind`'s 0.5 mm endpoint test misses these
+    on a WIDE trail — the end pins sit half-a-width off the centreline endpoint,
+    so they get mislabelled 'side'.  We re-check by arc position: an attachment
+    at the very end is a handoff, not a mid-trail branch, and must NOT narrow the
+    whole trail."""
+    from app.elements.trail import _polyline_arcs, _nearest_arc
+    from app.constants import PIN_SPACING_MM
+    if trail.closed or not trail.centerline:
+        return False
+    arcs = _polyline_arcs(trail.centerline)
+    total = arcs[-1] if arcs else 0.0
+    a = _nearest_arc(trail.centerline, arcs, (px, py))
+    tol = PIN_SPACING_MM * 0.75
+    return a <= tol or a >= total - tol
+
+
+def connector_trail_events(elements):
+    """Auto-narrow (Step 2): derive the implicit width events a mid-edge connector
+    imposes on a trail (docs/phase-c-junctions.md §7).
+
+    Returns {id(trail): [{'x','y','count','is_cut'}, ...]}.  Only **mid-edge**
+    attachments generate width events; endpoint attachments are handoffs handled
+    by the tracer's pair-flow (no double-count, no whole-trail narrowing).  A
+    connector whose endpoint is an 'entry' there takes pairs OUT of the trail
+    (cut → narrow); an 'exit' delivers pairs INTO the trail (add → widen).  Net
+    deltas at one pin combine.
+    """
+    from app.elements.trail import Trail
+    trails = [e for e, _ in elements if isinstance(e, Trail)]
+    out = {}
+    for j in _build_junctions(elements, trails):
+        side_tports = [tp for tp in j.tports
+                       if tp['kind'] == 'side'
+                       and not _near_trail_end(tp['trail'], tp['x'], tp['y'])]
+        if not side_tports:
+            continue
+        delta = sum(2 if cp['state'] == 'exit' else -2 for cp in j.cports)
+        if delta == 0:
+            continue
+        for tp in side_tports:
+            out.setdefault(id(tp['trail']), []).append(
+                {'x': tp['x'], 'y': tp['y'],
+                 'count': abs(delta), 'is_cut': delta < 0,
+                 'side': tp['side']})   # one-sided: narrow/widen the attach edge
+    return out
 
 
 # ── Tracing ──────────────────────────────────────────────────────────────────

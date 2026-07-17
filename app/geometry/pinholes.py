@@ -50,12 +50,16 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
     half_width            — trail half-width in mm (constant-width fallback).
     cusps                 — optional list of bool parallel to waypoints;
                             True = cusp at that waypoint → force corner pin.
-    half_width_fn         — optional callable `(x, y) → half_width` giving the
-                            LOCAL half-width at a centreline point.  When given,
-                            each row is offset by the width at that point instead
-                            of the scalar `half_width`, so a variable-width trail
-                            gets a proper worker_order + cusp apex pins (the same
-                            quality as the constant-width path).  None → constant.
+    half_width_fn         — optional callable `(x, y, side) → offset` giving the
+                            LOCAL offset from the centreline to edge `side`
+                            ('a', 'b', or None) at a centreline point.  When given,
+                            each row is offset by the width for its side at that
+                            point instead of the scalar `half_width`.  This lets a
+                            variable-width trail get a proper worker_order + cusp
+                            apex pins, AND lets the two edges narrow independently
+                            (one-sided narrowing — a plait leaving edge 'b' pulls
+                            in 'b' only).  side=None asks for a representative
+                            width (used for cusp mitres).  None → constant.
 
     Returns (pins, worker_order):
         pins         — list of {'x', 'y', 'side': 'a'|'b', 'corner': bool, 'arc'}
@@ -82,8 +86,8 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
     half_step = pin_spacing_mm / 2.0
     rows = sample_uniform(segs, half_step, n_dense=50, start_offset=0.0)
 
-    def hw_at(x, y):
-        return half_width_fn((x, y)) if half_width_fn else half_width
+    def hw_at(x, y, side=None):
+        return half_width_fn(x, y, side) if half_width_fn else half_width
 
     cinfo = _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
                               left_edge, right_edge, closed=closed,
@@ -115,7 +119,7 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
             worker.append(notch_pins[hit])
             continue
 
-        hw = hw_at(px, py)
+        hw = hw_at(px, py, side)
         if side == 'a':
             x = px - hw * float(tan[1])
             y = py + hw * float(tan[0])
@@ -194,7 +198,7 @@ def _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
         if not (wp < len(cusps) and cusps[wp]):
             continue
         pt = segs[in_seg][3]
-        hw = half_width_fn((float(pt[0]), float(pt[1]))) if half_width_fn else half_width
+        hw = half_width_fn(float(pt[0]), float(pt[1]), None) if half_width_fn else half_width
         ix = float(segs[in_seg][3][0]) - float(segs[in_seg][0][0])
         iy = float(segs[in_seg][3][1]) - float(segs[in_seg][0][1])
         n = math.hypot(ix, iy)
