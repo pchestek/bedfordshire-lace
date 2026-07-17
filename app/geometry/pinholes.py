@@ -40,16 +40,22 @@ from app.geometry.bezier import sample_uniform
 
 
 def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
-                        cusps=None, closed=False):
+                        cusps=None, closed=False, half_width_fn=None):
     """
     Place staggered pinholes along the two edge polylines.
 
     left_edge, right_edge — lists of (x, y) from offset_polyline() or buffer().
     pin_spacing_mm        — centreline spacing between same-side consecutive pins.
     segs                  — Bezier segments from waypoints_to_bezier().
-    half_width            — trail half-width in mm.
+    half_width            — trail half-width in mm (constant-width fallback).
     cusps                 — optional list of bool parallel to waypoints;
                             True = cusp at that waypoint → force corner pin.
+    half_width_fn         — optional callable `(x, y) → half_width` giving the
+                            LOCAL half-width at a centreline point.  When given,
+                            each row is offset by the width at that point instead
+                            of the scalar `half_width`, so a variable-width trail
+                            gets a proper worker_order + cusp apex pins (the same
+                            quality as the constant-width path).  None → constant.
 
     Returns (pins, worker_order):
         pins         — list of {'x', 'y', 'side': 'a'|'b', 'corner': bool, 'arc'}
@@ -76,8 +82,12 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
     half_step = pin_spacing_mm / 2.0
     rows = sample_uniform(segs, half_step, n_dense=50, start_offset=0.0)
 
+    def hw_at(x, y):
+        return half_width_fn((x, y)) if half_width_fn else half_width
+
     cinfo = _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
-                              left_edge, right_edge, closed=closed)
+                              left_edge, right_edge, closed=closed,
+                              half_width_fn=half_width_fn)
 
     pins = []
     worker = []                 # list of pin-dict references (resolved at end)
@@ -105,12 +115,13 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
             worker.append(notch_pins[hit])
             continue
 
+        hw = hw_at(px, py)
         if side == 'a':
-            x = px - half_width * float(tan[1])
-            y = py + half_width * float(tan[0])
+            x = px - hw * float(tan[1])
+            y = py + hw * float(tan[0])
         else:
-            x = px + half_width * float(tan[1])
-            y = py - half_width * float(tan[0])
+            x = px + hw * float(tan[1])
+            y = py - hw * float(tan[0])
 
         lp = last[side]
         if lp is not None and math.hypot(x - lp['x'], y - lp['y']) < _DEDUP_MM:
@@ -154,7 +165,7 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 def _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
-                      left_edge, right_edge, closed=False):
+                      left_edge, right_edge, closed=False, half_width_fn=None):
     """For each cusp, return the data the row-walk needs to round it:
 
         {'x','y'      : cusp waypoint position,
@@ -183,6 +194,7 @@ def _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
         if not (wp < len(cusps) and cusps[wp]):
             continue
         pt = segs[in_seg][3]
+        hw = half_width_fn((float(pt[0]), float(pt[1]))) if half_width_fn else half_width
         ix = float(segs[in_seg][3][0]) - float(segs[in_seg][0][0])
         iy = float(segs[in_seg][3][1]) - float(segs[in_seg][0][1])
         n = math.hypot(ix, iy)
@@ -203,9 +215,9 @@ def _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
         # closed loops.  The change-of-direction vector (d_out - d_in) points into
         # the concave side, so the mitre corner more aligned with it is the notch.
         mitre_a = _compute_offset_corner(float(pt[0]), float(pt[1]), d_in, d_out,
-                                         half_width, positive=True)
+                                         hw, positive=True)
         mitre_b = _compute_offset_corner(float(pt[0]), float(pt[1]), d_in, d_out,
-                                         half_width, positive=False)
+                                         hw, positive=False)
         tvx, tvy = d_out[0] - d_in[0], d_out[1] - d_in[1]
         dot_a = (mitre_a[0] - float(pt[0])) * tvx + (mitre_a[1] - float(pt[1])) * tvy
         dot_b = (mitre_b[0] - float(pt[0])) * tvx + (mitre_b[1] - float(pt[1])) * tvy
@@ -214,7 +226,7 @@ def _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
         else:
             inner, notch, spike = 'b', mitre_b, mitre_a
         outer = 'b' if inner == 'a' else 'a'
-        zone = half_width * math.tan(turn / 2.0) + pin_spacing_mm * 0.5
+        zone = hw * math.tan(turn / 2.0) + pin_spacing_mm * 0.5
         info.append({'x': float(pt[0]), 'y': float(pt[1]),
                      'inner': inner, 'outer': outer,
                      'notch': notch, 'spike': spike, 'zone': zone})

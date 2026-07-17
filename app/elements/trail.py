@@ -8,9 +8,9 @@ from PySide6.QtWidgets import QGraphicsItem
 from app.elements.base_element import LaceElement, _rot
 from shapely.geometry import LinearRing as ShapelyLinearRing
 
-from app.geometry.bezier import waypoints_to_bezier, dense_polyline, sample_uniform
+from app.geometry.bezier import waypoints_to_bezier, dense_polyline
 from app.geometry.offset import offset_polyline
-from app.geometry.pinholes import trail_edge_pinholes, _nearest_on_polyline
+from app.geometry.pinholes import trail_edge_pinholes
 from app.constants import PIN_SPACING_MM, PINHOLE_RADIUS_MM, TRAIL_LINE_WIDTH_MM, SELECTION_COLOR
 
 # Fallback pair-width: pair_width = pin_spacing / 2
@@ -149,54 +149,31 @@ class Trail(LaceElement):
             else:
                 # Multi-piece edges: two cases.
                 if self.free_events:
-                    # Variable-width open trail.  Use centreline-projection
-                    # (same as single-piece) but route each sample to the edge
-                    # piece whose arc range covers that sample position.  This
-                    # avoids the junction-duplicate problem that _arc_length_pinholes
-                    # produces when every piece starts with a pin at arc=0.
-                    arcs_cl = _polyline_arcs(dense)
-                    ev_arcs = sorted(
-                        _nearest_arc(dense, arcs_cl, (e['x'], e['y']))
-                        for e in self.free_events)
-                    # boundaries[i] .. boundaries[i+1] is the arc range of piece i
-                    boundaries = [0.0] + ev_arcs + [float('inf')]
+                    # Variable-width open trail: run the SAME row-walk pin
+                    # algorithm as the single-piece path, but with a half-width
+                    # that varies along the centreline.  This yields a proper
+                    # worker_order (so the weave doesn't fan on curves) and cusp
+                    # apex pins — the same quality as the constant-width path.
+                    segments, arcs = self._width_segments(dense)
+                    seg_hw = [(s, e, passive_half_width(pc))
+                              for s, e, pc in segments]
 
-                    def _piece_idx(d):
-                        for _i in range(len(boundaries) - 1):
-                            if d <= boundaries[_i + 1]:
-                                return _i
-                        return len(boundaries) - 2
+                    def hw_at(pt, _arcs=arcs, _seg=seg_hw):
+                        a = _nearest_arc(dense, _arcs, pt)
+                        for s, e, hw in _seg:
+                            if s - 1e-9 <= a <= e + 1e-9:
+                                return hw
+                        return _seg[-1][2] if _seg else half_width
 
-                    cl_a = sample_uniform(segs, PIN_SPACING_MM, n_dense=50,
-                                         start_offset=0.0)
-                    cl_b = sample_uniform(segs, PIN_SPACING_MM, n_dense=50,
-                                         start_offset=PIN_SPACING_MM / 2.0)
-                    _DEDUP_SQ = (PIN_SPACING_MM * 0.55) ** 2
-
-                    def _add_pin(buf, x, y, side, arc_pos):
-                        for p in buf:
-                            if p['side'] == side and \
-                                    (p['x']-x)**2 + (p['y']-y)**2 < _DEDUP_SQ:
-                                return
-                        buf.append({'x': x, 'y': y, 'side': side, 'corner': False,
-                                    'arc': arc_pos})
-
-                    pins = []
-                    for i_s, (pt, _) in enumerate(cl_a):
-                        d = i_s * PIN_SPACING_MM
-                        pi = _piece_idx(d)
-                        if pi < len(self.left_edge):
-                            px, py = _nearest_on_polyline(
-                                self.left_edge[pi], (float(pt[0]), float(pt[1])))
-                            _add_pin(pins, px, py, 'a', d)
-                    for i_s, (pt, _) in enumerate(cl_b):
-                        d = PIN_SPACING_MM / 2.0 + i_s * PIN_SPACING_MM
-                        pi = _piece_idx(d)
-                        if pi < len(self.right_edge):
-                            px, py = _nearest_on_polyline(
-                                self.right_edge[pi], (float(pt[0]), float(pt[1])))
-                            _add_pin(pins, px, py, 'b', d)
-                    self.pin_positions = pins
+                    # Flatten the edge pieces for cusp spike-snap / endpoint caps;
+                    # first/last points stay the true trail ends, side by side.
+                    flat_left  = [pt for piece in self.left_edge  for pt in piece]
+                    flat_right = [pt for piece in self.right_edge for pt in piece]
+                    self.pin_positions, self.worker_order = trail_edge_pinholes(
+                        flat_left, flat_right,
+                        PIN_SPACING_MM, segs, half_width,
+                        cusps=self.cusps, closed=False,
+                        half_width_fn=hw_at)
                 else:
                     # Figure-8 or other self-intersection: centreline projection
                     # doesn't generalise across disjoint lobes, so fall back to
@@ -304,16 +281,21 @@ class Trail(LaceElement):
 
     # ------------------------------------------------------------------
 
-    def _compute_variable_width_edges(self, dense, half_width_for):
-        """Offset the centreline piecewise: each segment between free events
-        uses its own half-width derived from the running pair count.
+    def _width_segments(self, dense):
+        """Resolve the free events into piecewise arc-length spans of constant
+        pair count.
 
-        Returns (left_pieces, right_pieces) as the usual List[List[(x, y)]].
+        Returns (segments, arcs) where segments is
+        [(start_arc, end_arc, pair_count_in_segment), ...] measured along the
+        *dense* centreline, and arcs are its cumulative arc lengths.  Shared by
+        `_compute_variable_width_edges` (which turns each span into an offset
+        edge piece) and `compute_geometry`'s pin pass (which maps a centreline
+        point to its local half-width).
         """
         arcs = _polyline_arcs(dense)
         total = arcs[-1] if arcs else 0.0
         if total <= 0.0:
-            return [], []
+            return [], arcs
 
         # Resolve each event to an arc-length position + signed pair delta.
         events = []
@@ -334,7 +316,15 @@ class Trail(LaceElement):
             cur_arc = arc
         if cur_arc < total - 1e-9:
             segments.append((cur_arc, total, cur_count))
+        return segments, arcs
 
+    def _compute_variable_width_edges(self, dense, half_width_for):
+        """Offset the centreline piecewise: each segment between free events
+        uses its own half-width derived from the running pair count.
+
+        Returns (left_pieces, right_pieces) as the usual List[List[(x, y)]].
+        """
+        segments, arcs = self._width_segments(dense)
         if not segments:
             return [], []
 
