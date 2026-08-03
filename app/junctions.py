@@ -164,6 +164,33 @@ def junction_warnings(junctions):
     return warnings
 
 
+def marker_warnings(markers, trails):
+    """Warnings for explicit merge/split junctions (Phase C M2).
+
+    At a marker, the pairs flowing in must equal the pairs flowing out —
+    conservation, regardless of merge vs split.  Pairs in = sum of the
+    `starting_pairs` of trails whose ▶ exits here; pairs out = sum of those
+    whose ▶ enters here.  Flag only when *both* sides are present (an incomplete
+    junction is just mid-drawing, not an error).
+    """
+    from app.thread_tracer import _build_marker_junctions
+    warnings = []
+    for mj in _build_marker_junctions(markers, trails):
+        inflow = sum(r['trail'].effective_starting_pairs() for r in mj['inflow'])
+        outflow = sum(r['trail'].effective_starting_pairs() for r in mj['outflow'])
+        if inflow and outflow and inflow != outflow:
+            warnings.append({
+                'x': mj['x'], 'y': mj['y'],
+                'message': f'Merge/split mismatch: {inflow} pairs in, {outflow} out',
+            })
+    return warnings
+
+
 def validate_canvas(canvas):
     """Convenience: build junctions for a canvas and return count warnings."""
-    return junction_warnings(build_junctions(list(canvas._elements)))
+    from app.elements.trail import Trail
+    elements = list(canvas._elements)
+    warnings = junction_warnings(build_junctions(elements))
+    trails = [e for e, _ in elements if isinstance(e, Trail)]
+    warnings += marker_warnings(getattr(canvas, '_junction_markers', []), trails)
+    return warnings

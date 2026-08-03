@@ -39,11 +39,21 @@ bobbins travel through the pattern.
 - **Phase B — ✅** the thread layer: draw each worker's zig-zag path, colour the
   pairs.
 - **Phase C — 🔵 junctions** (where elements meet) — _current work_:
-  - **M1 — colour routing ✅ · auto-narrow ✅ (needs in-app test).** Pairs flow
-    correctly through connectors; the trail now narrows/widens one-sided where a
-    connector leaves/joins (steps 1 & 2 below done, committed `646fd31`+`fa65299`).
-  - **M2 — true merge / split** ⬜ (two trails become one wider trail; a trail
-    splits).
+  - **M1 — colour routing ✅ · auto-narrow ✅ (confirmed in-app 2026-07-20).**
+    Pairs flow correctly through connectors; the trail narrows/widens one-sided
+    where a connector leaves/joins (steps 1 & 2, committed `646fd31`+`fa65299`).
+  - **M2 — merge ✅ (confirmed in-app 2026-08-02) · split 🔵 (next).** A merge is
+    a **Y-junction** — two trails arrive at a point and continue as one wider
+    trail; split is the inverse. Marked with an explicit **Merge/Split tool**
+    (`M`), a document-level point where trail ends meet. C's pair count is
+    **auto-set** to A+B (total pairs incl. the worker; the demoted worker adds a
+    width column via the pairs−1 rule, not a pair). Pair counts shown on-canvas
+    (start + running count after each manual add/cut). **Merge geometry** matches
+    real lace (Underwood Lesson 12): legs bent to run adjacent, outer edges
+    continuous into the trunk, inner edges meeting at one notch — no width pop.
+    **Split (the divide, Fig 12b) is the next step**: routing already works
+    (tracer `_split_slice`); the geometry needs the same adjacent-legs reshape,
+    mirrored, plus in-app test. Still TODO: `routing_override` persistence.
   - **M3 — crossings as pair junctions** ⬜ (the 2+2 interleave at an X).
 - **Phase D — ⬜** pair-flow rules for the deferred elements (bud, cloth figure,
   kiss stitch); lands _with_ those tools.
@@ -72,8 +82,17 @@ bobbins travel through the pattern.
    connector attaches to, opposite edge straight through (manual `±N` stay
    symmetric). Only mid-edge attachments step; endpoints are handoffs. Finishes
    **M1** once tested.
-3. **M2 — true merge / split** + per-junction routing-override persistence.
-   (Also depends on step 1: a merged trail is variable-width.)
+3. **M2 — merge / split.** Explicit **Merge/Split tool** (`M` key + toolbar):
+   click where trail ends meet → a document-level junction marker (saved,
+   `.blace` version 2). The trails' ▶ directions decide merge (≥2 in, 1 out) vs
+   split (1 in, ≥2 out); the tracer routes pairs trail→trail (conservation,
+   worker accounting), a merge **auto-sets** its output trail's pair count = sum
+   of the arms, and counts show on-canvas. Count mismatches flag in warnings.
+   - **Merge ✅ confirmed in-app 2026-08-02**, incl. real-lace geometry (legs
+     bent adjacent, continuous outer edges, single notch — Underwood Lesson 12).
+   - **Split ⏭ next session**: mirror the divide geometry (Fig 12b) — a single
+     trail whose two outflow legs run adjacent then part — and test end-to-end.
+   - **Still TODO:** per-junction `routing_override` persistence.
 4. **M3 — crossings-as-junctions** + fix `worker_order` routing through
    crossing-suppressed pins.
 

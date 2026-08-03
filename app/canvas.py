@@ -15,6 +15,7 @@ from app.tools.plait_tool import PlaitTool
 from app.tools.leaf_tally_tool import LeafTallyTool
 from app.tools.node_tool import NodeTool
 from app.tools.pair_flow_tool import PairFlowTool
+from app.tools.junction_tool import JunctionTool
 from app.thread_layer_item import ThreadLayerItem
 
 
@@ -91,6 +92,7 @@ class LaceCanvas(QGraphicsView):
         self._plait_tool = PlaitTool(self)
         self._leaf_tally_tool = LeafTallyTool(self)
         self._pair_flow_tool = PairFlowTool(self)
+        self._junction_tool = JunctionTool(self)
         self._current_tool = self._select_tool
         self._temp_pan_prev = None  # tool active before H-key pan
 
@@ -108,6 +110,21 @@ class LaceCanvas(QGraphicsView):
         from app.junction_warning_item import JunctionWarningItem
         self._warning_layer = JunctionWarningItem()
         self._scene.addItem(self._warning_layer)
+
+        # Explicit merge/split junction markers (Phase C M2): document-level
+        # points where trail ends form a real junction.  Saved; drawn by an
+        # overlay layer.
+        self._junction_markers = []   # [{'x', 'y'}]
+        from app.junction_marker_item import JunctionMarkerItem
+        self._marker_layer = JunctionMarkerItem()
+        self._scene.addItem(self._marker_layer)
+
+        # Pair-count labels (Phase C M2 aid): a small number at each trail's
+        # start showing its effective pair count — the only place a trail's
+        # count (especially a merge's auto-set width) is shown after drawing.
+        from app.trail_pair_count_item import TrailPairCountItem
+        self._pair_count_layer = TrailPairCountItem()
+        self._scene.addItem(self._pair_count_layer)
         self._flash_timer = None      # blink timer for flash_junction
         self._flash_pos = None
         self._flash_count = 0
@@ -178,6 +195,7 @@ class LaceCanvas(QGraphicsView):
             "plait":      self._plait_tool,
             "leaf_tally": self._leaf_tally_tool,
             "pair_flow":  self._pair_flow_tool,
+            "junction":   self._junction_tool,
         }
         tool = mapping.get(name)
         if tool:
@@ -196,6 +214,8 @@ class LaceCanvas(QGraphicsView):
             return "leaf_tally"
         if self._current_tool is self._pair_flow_tool:
             return "pair_flow"
+        if self._current_tool is self._junction_tool:
+            return "junction"
         return "select"
 
     def add_element(self, element, item):
@@ -248,6 +268,9 @@ class LaceCanvas(QGraphicsView):
         self._crossings.clear()
         self._thread_layer.set_paths([])
         self._warning_layer.set_warnings([])
+        self._junction_markers.clear()
+        self._marker_layer.set_markers([])
+        self._pair_count_layer.set_labels([])
         self._undo_stack.clear()
 
     def undo_stack(self):
@@ -356,8 +379,9 @@ class LaceCanvas(QGraphicsView):
     def dump_document(self) -> dict:
         """Return a serialisable dict representing the current document."""
         return {
-            'version': 1,
+            'version': 2,
             'elements': [item.get_state() for _, item in self._elements],
+            'junctions': [dict(m) for m in self._junction_markers],
         }
 
     def load_document(self, data: dict):
@@ -404,10 +428,18 @@ class LaceCanvas(QGraphicsView):
                 continue
             self._scene.addItem(item)
             self.add_element(element, item)
+        self._junction_markers = [
+            {'x': float(m['x']), 'y': float(m['y'])}
+            for m in data.get('junctions', [])
+        ]
+        self._marker_layer.set_markers(self._junction_markers)
+        self.recompute_merge_pairs()
         self.recompute_connector_widths()
+        self.recompute_merge_geometry()
         self.recompute_crossings()
         self.recompute_threads()
         self.recompute_warnings()
+        self.recompute_pair_labels()
 
     def node_tool(self):
         return self._node_tool
@@ -424,12 +456,282 @@ class LaceCanvas(QGraphicsView):
     def pair_flow_tool(self):
         return self._pair_flow_tool
 
+    def junction_tool(self):
+        return self._junction_tool
+
+    # ── Merge/split junction markers (Phase C M2) ─────────────────────────────
+
+    def junction_markers(self):
+        return self._junction_markers
+
+    _MARKER_EPS_MM = 0.05
+
+    def find_junction_marker(self, x, y, eps_mm=None):
+        """Index of the marker within eps of (x, y), else None."""
+        eps = self._MARKER_EPS_MM if eps_mm is None else eps_mm
+        best_i, best_d2 = None, eps * eps
+        for i, m in enumerate(self._junction_markers):
+            d2 = (m['x'] - x) ** 2 + (m['y'] - y) ** 2
+            if d2 <= best_d2:
+                best_d2, best_i = d2, i
+        return best_i
+
+    def add_junction_marker(self, marker):
+        if self.find_junction_marker(marker['x'], marker['y']) is None:
+            self._junction_markers.append({'x': float(marker['x']),
+                                           'y': float(marker['y'])})
+        self._refresh_after_marker_change()
+
+    def remove_junction_marker(self, marker):
+        i = self.find_junction_marker(marker['x'], marker['y'])
+        if i is not None:
+            self._junction_markers.pop(i)
+        self._refresh_after_marker_change()
+
+    def _refresh_after_marker_change(self):
+        """Redraw the marker overlay.  The derived layers (merge widths, threads,
+        warnings) are recomputed by _on_undo_redo, which the marker undo command
+        triggers when it's pushed/undone."""
+        self._marker_layer.set_markers(self._junction_markers)
+
+    def recompute_merge_pairs(self):
+        """Derive each merge output trail's pair count from its incoming trails
+        (Phase C M2 auto-set).  A merge junction (one outflow trail, ≥1 inflow)
+        gives its output trail `implicit_starting_pairs` = the sum of the inflow
+        trails' pair counts — so the user never types C's width; C = A + B, and
+        the (pairs-1) width rule draws in the demoted worker automatically.
+
+        Split junctions (>1 outflow) are left alone: how a trunk's pairs divide
+        across the arms is the user's design choice, validated not auto-set.
+        Runs before recompute_connector_widths so connector detection sees the
+        merged width.  Derived state — not saved, not in the undo stack.
+        """
+        from app.elements.trail import Trail
+        from app.thread_tracer import _build_marker_junctions
+
+        trail_items = {id(e): (e, it) for e, it in self._elements
+                       if isinstance(e, Trail)}
+        trails = [e for e, _ in trail_items.values()]
+        old = {id(t): t.implicit_starting_pairs for t in trails}
+        for t in trails:
+            t.implicit_starting_pairs = None
+
+        mjs = _build_marker_junctions(self._junction_markers, trails) \
+            if self._junction_markers else []
+        for _ in range(10):                       # fixpoint for chained merges
+            changed = False
+            for mj in mjs:
+                if len(mj['outflow']) == 1 and mj['inflow']:
+                    out_t = mj['outflow'][0]['trail']
+                    total = sum(r['trail'].effective_starting_pairs()
+                                for r in mj['inflow'])
+                    if out_t.implicit_starting_pairs != total:
+                        out_t.implicit_starting_pairs = total
+                        changed = True
+            if not changed:
+                break
+
+        for t in trails:
+            if t.implicit_starting_pairs != old[id(t)]:
+                t.compute_geometry()
+                trail_items[id(t)][1].update_data(t)
+
+    def recompute_merge_geometry(self):
+        """Bend each merge LEG near the join so it runs adjacent to the merged
+        trunk (outer edge continuous), instead of the legs converging to the
+        centre point and the trunk popping to full width.  This is the real-lace
+        join geometry (Underwood Lesson 12): the two trails run side by side and
+        become one at the join pin; outer edges continuous, inner edges meet.
+
+        Sets each leg's derived `merge_reshape` (a centreline bend to a target
+        offset from the marker by trunk_half_width − leg_half_width, arriving
+        parallel to the trunk) and recomputes only the trails whose reshape
+        changed.  Runs after recompute_merge_pairs (needs the trunk's auto-set
+        pair count).  Derived state — not saved, not in the undo stack.
+        """
+        import math
+        from app.elements.trail import Trail, _PAIR_WIDTH_MM
+        from app.thread_tracer import _build_marker_junctions
+
+        trail_items = {id(e): (e, it) for e, it in self._elements
+                       if isinstance(e, Trail)}
+        trails = [e for e, _ in trail_items.values()]
+        old = {id(t): getattr(t, 'merge_reshape', None) for t in trails}
+        for t in trails:
+            t.merge_reshape = None
+
+        def half_w(pairs):
+            return (max(1, pairs - 1) * _PAIR_WIDTH_MM) / 2.0
+
+        def leg_body_len(t):
+            pts = t.centerline if t.centerline else t.waypoints
+            if len(pts) < 2:
+                return 0.0
+            return sum(math.hypot(pts[i][0] - pts[i-1][0], pts[i][1] - pts[i-1][1])
+                       for i in range(1, len(pts)))
+
+        def which_end(t, x, y):
+            d0 = (t.waypoints[0][0] - x) ** 2 + (t.waypoints[0][1] - y) ** 2
+            d1 = (t.waypoints[-1][0] - x) ** 2 + (t.waypoints[-1][1] - y) ** 2
+            return 'start' if d0 <= d1 else 'end'
+
+        def into_dir(t, end):
+            # Unit vector pointing from the join end into the trail body.
+            if end == 'start':
+                ax, ay = t.waypoints[0]; bx, by = t.waypoints[1]
+            else:
+                ax, ay = t.waypoints[-1]; bx, by = t.waypoints[-2]
+            dx, dy = bx - ax, by - ay
+            n = math.hypot(dx, dy) or 1.0
+            return dx / n, dy / n
+
+        mjs = _build_marker_junctions(self._junction_markers, trails) \
+            if self._junction_markers else []
+        for mj in mjs:
+            if len(mj['outflow']) != 1 or not mj['inflow']:
+                continue
+            trunk = mj['outflow'][0]['trail']
+            px, py = mj['x'], mj['y']
+            d = into_dir(trunk, which_end(trunk, px, py))   # trunk downstream
+            nx, ny = -d[1], d[0]                             # trunk left normal
+            h_trunk = half_w(trunk.effective_starting_pairs())
+            for rec in mj['inflow']:
+                leg = rec['trail']
+                if len(leg.waypoints) < 2:
+                    continue
+                delta = h_trunk - half_w(leg.effective_starting_pairs())
+                if delta <= 1e-6:
+                    continue
+                leg_end = which_end(leg, px, py)
+                nb = leg.waypoints[1] if leg_end == 'start' else leg.waypoints[-2]
+                side = 1.0 if ((nb[0] - px) * nx + (nb[1] - py) * ny) >= 0 else -1.0
+                target = (px + side * delta * nx, py + side * delta * ny)
+                leg.merge_reshape = {
+                    'end': leg_end, 'target': target, 'tangent': d,
+                    # Long blend so the outer edge sweeps in like physical
+                    # thread rather than kinking; clamped to most of the leg.
+                    'blend_len': min(leg_body_len(leg) * 0.85,
+                                     max(6.0 * delta, 18.0)),
+                }
+
+        for t in trails:
+            if getattr(t, 'merge_reshape', None) != old[id(t)]:
+                t.compute_geometry()
+                trail_items[id(t)][1].update_data(t)
+
+        # Tidy the join: where two legs' inner edges cross, trim both to the
+        # crossing point (a clean notch) and hide the inner pins beyond it.
+        for mj in mjs:
+            if len(mj['outflow']) == 1 and len(mj['inflow']) == 2:
+                self._tidy_merge_notch(mj, trail_items)
+
+    def _tidy_merge_notch(self, mj, trail_items):
+        """For a two-leg merge, make both legs' INNER edges converge to a single
+        notch point (the midpoint of their tips ≈ the join pin), instead of
+        overrunning into a crossed lens or ending short with a gap.  Each inner
+        edge is trimmed of any points past the notch (measured along the trunk's
+        downstream direction) and ended exactly at the notch; inner pins past the
+        notch are suppressed (hidden from the pricking).  Idempotent."""
+        import math
+        trunk = mj['outflow'][0]['trail']
+        px, py = mj['x'], mj['y']
+
+        # Trunk downstream direction d at the join (points into the trunk body).
+        if (trunk.waypoints[0][0]-px)**2 + (trunk.waypoints[0][1]-py)**2 <= \
+           (trunk.waypoints[-1][0]-px)**2 + (trunk.waypoints[-1][1]-py)**2:
+            (ax, ay), (bx, by) = trunk.waypoints[0], trunk.waypoints[1]
+        else:
+            (ax, ay), (bx, by) = trunk.waypoints[-1], trunk.waypoints[-2]
+        dx, dy = bx - ax, by - ay
+        dn = math.hypot(dx, dy) or 1.0
+        dx, dy = dx / dn, dy / dn
+
+        info = []
+        for rec in mj['inflow']:
+            leg = rec['trail']
+            it = trail_items.get(id(leg))
+            if it is None or not leg.left_edge or not leg.right_edge:
+                return
+            e0 = (leg.waypoints[0][0]-px)**2 + (leg.waypoints[0][1]-py)**2
+            e1 = (leg.waypoints[-1][0]-px)**2 + (leg.waypoints[-1][1]-py)**2
+            join_end = 'start' if e0 <= e1 else 'end'
+            lp = leg.left_edge[0][0] if join_end == 'start' else leg.left_edge[0][-1]
+            rp = leg.right_edge[0][0] if join_end == 'start' else leg.right_edge[0][-1]
+            is_left = ((lp[0]-px)**2 + (lp[1]-py)**2) <= ((rp[0]-px)**2 + (rp[1]-py)**2)
+            inner = leg.left_edge[0] if is_left else leg.right_edge[0]
+            oriented = list(inner) if join_end == 'end' else list(reversed(inner))
+            info.append({'leg': leg, 'item': it[1], 'join_end': join_end,
+                         'is_left': is_left, 'side': 'a' if is_left else 'b',
+                         'oriented': oriented, 'tip': oriented[-1]})
+
+        t0, t1 = info[0]['tip'], info[1]['tip']
+        notch = ((t0[0] + t1[0]) / 2.0, (t0[1] + t1[1]) / 2.0)
+
+        for inf in info:
+            oriented = inf['oriented']
+            # Keep the body up to the notch (drop points downstream of it), end
+            # exactly at the notch so the two inner edges meet there.
+            kept = [p for p in oriented
+                    if (p[0]-notch[0]) * dx + (p[1]-notch[1]) * dy <= 1e-9]
+            if not kept:
+                kept = [oriented[0]]
+            trimmed = kept + [notch]
+            new_poly = trimmed if inf['join_end'] == 'end' else list(reversed(trimmed))
+            leg = inf['leg']
+            if inf['is_left']:
+                leg.left_edge = [new_poly]
+            else:
+                leg.right_edge = [new_poly]
+            for p in leg.pin_positions:
+                if p.get('side') == inf['side'] and \
+                        (p['x']-notch[0]) * dx + (p['y']-notch[1]) * dy > 1e-9:
+                    p['suppressed'] = True
+            inf['item'].update_data(leg)
+
+    def recompute_pair_labels(self):
+        """Position a pair-count label just inside each trail's start.
+
+        Shows `effective_starting_pairs()` so a merge's auto-set output count is
+        visible.  The label sits a little way along the trail from its start and
+        offset to one side, so numbers near a shared junction don't stack on the
+        endpoint.  Derived state — not saved, not in the undo stack.  Runs after
+        recompute_merge_pairs so the effective counts are current.
+        """
+        import math
+        from app.elements.trail import Trail
+
+        labels = []
+        for e, _ in self._elements:
+            if not isinstance(e, Trail):
+                continue
+            pts = e.pair_count_points()
+            if not pts:
+                continue
+            # First point = trail start: offset a little way into the trail and
+            # to one side so it clears the endpoint / any junction diamond.
+            sx, sy, scount = pts[0]
+            (ax, ay), (nx, ny) = e.waypoints[0], e.waypoints[1]
+            dx, dy = nx - ax, ny - ay
+            d = math.hypot(dx, dy) or 1.0
+            ux, uy = dx / d, dy / d          # unit along, into the trail
+            px, py = -uy, ux                 # unit perpendicular (left)
+            labels.append({'x': sx + ux * 4.5 + px * 2.6,
+                           'y': sy + uy * 4.5 + py * 2.6, 'count': scount})
+            # Remaining points = manual add/cut pins: drop the running count
+            # below-right of the pin, clear of the +N/−N glyph (up-right).
+            for ex, ey, cnt in pts[1:]:
+                labels.append({'x': ex + 2.2, 'y': ey + 2.4, 'count': cnt})
+        self._pair_count_layer.set_labels(labels)
+
     def _on_undo_redo(self):
         """Rebuild tool handles + derived state after any undo/redo."""
+        self.recompute_merge_pairs()
         self.recompute_connector_widths()
+        self.recompute_merge_geometry()
         self.recompute_crossings()
         self.recompute_threads()
         self.recompute_warnings()
+        self.recompute_pair_labels()
         if self._current_tool is self._node_tool:
             self._node_tool._remove_handles()
             self._node_tool._build_handles()
@@ -731,6 +1033,8 @@ class LaceCanvas(QGraphicsView):
             self.set_tool_by_name("node")
         elif key == Qt.Key.Key_F and not event.isAutoRepeat():
             self.set_tool_by_name("pair_flow")
+        elif key == Qt.Key.Key_M and not event.isAutoRepeat():
+            self.set_tool_by_name("junction")
         elif key == Qt.Key.Key_H and not event.isAutoRepeat():
             if self._current_tool is not self._pan_tool:
                 self._temp_pan_prev = self._current_tool

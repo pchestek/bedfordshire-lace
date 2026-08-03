@@ -200,6 +200,66 @@ def connector_trail_events(elements):
     return out
 
 
+# ── Merge/split trail junctions (Phase C M2) ─────────────────────────────────
+
+def _trail_ends(trail):
+    """Yield (loc, (x, y), state) for an open trail's two ends.
+
+    state is the end's ▶ direction: 'exit' = pairs leave the trail here (an
+    inflow to a junction), 'entry' = pairs enter here (an outflow of a junction).
+    Closed trails have no ends and yield nothing.
+    """
+    if trail.closed or len(trail.waypoints) < 2:
+        return
+    yield ('start', (float(trail.waypoints[0][0]), float(trail.waypoints[0][1])),
+           trail.direction_start)
+    yield ('end', (float(trail.waypoints[-1][0]), float(trail.waypoints[-1][1])),
+           trail.direction_end)
+
+
+def _build_marker_junctions(markers, trails):
+    """Group trail ends around each explicit junction marker (docs §8).
+
+    Returns a list of {'x','y','inflow':[rec],'outflow':[rec]} where each rec is
+    {'trail','loc','x','y'}.  A marker with two inflow + one outflow trail is a
+    merge; one inflow + two outflow is a split — the tracer routes pairs
+    accordingly.  Markers with no trail ends yet (still being drawn) contribute
+    nothing.
+    """
+    mjs = []
+    for m in markers:
+        inflow, outflow = [], []
+        for trail in trails:
+            for loc, (ex, ey), state in _trail_ends(trail):
+                if math.hypot(ex - m['x'], ey - m['y']) < _CONN_SNAP_MM:
+                    rec = {'trail': trail, 'loc': loc, 'x': ex, 'y': ey}
+                    (inflow if state == 'exit' else outflow).append(rec)
+        if inflow or outflow:
+            mjs.append({'x': m['x'], 'y': m['y'],
+                        'inflow': inflow, 'outflow': outflow})
+    return mjs
+
+
+def _split_slice(mj, trail, merged):
+    """The slice of `merged` pair ids that this outflow `trail` should receive.
+
+    Merge (one outflow) → the whole list.  Split (several outflows) → a
+    contiguous slice sized by each outflow trail's pair count, assigned in a
+    stable order (by end position) so it doesn't jump between recomputes.
+    """
+    outs = mj['outflow']
+    if len(outs) <= 1:
+        return merged
+    ordered = sorted(outs, key=lambda r: (r['x'], r['y'], id(r['trail'])))
+    offset = 0
+    for rec in ordered:
+        k = rec['trail'].effective_starting_pairs()
+        if rec['trail'] is trail:
+            return merged[offset:offset + k]
+        offset += k
+    return merged
+
+
 # ── Tracing ──────────────────────────────────────────────────────────────────
 
 def trace_pattern(canvas):
@@ -223,6 +283,14 @@ def trace_pattern(canvas):
             if tp['endloc'] is not None:
                 trail_end_j[(id(tp['trail']), tp['endloc'])] = j
 
+    # Explicit merge/split markers → trail-to-trail junctions (M2).
+    markers = getattr(canvas, '_junction_markers', [])
+    marker_js = _build_marker_junctions(markers, trails)
+    marker_out_j = {}   # (id(trail), loc) -> mj, for each outflow (entry) end
+    for mj in marker_js:
+        for rec in mj['outflow']:
+            marker_out_j[(id(rec['trail']), rec['loc'])] = mj
+
     next_id = [0]
 
     def fresh(n):
@@ -232,6 +300,7 @@ def trace_pattern(canvas):
 
     pools = {}       # id(trail) -> deque of passive ids, a-side ... b-side
     conn_ids = {}    # id(conn)  -> [pair_id, pair_id]
+    trail_out_ids = {}  # id(trail) -> [pair_id, ...] this trail hands off at its ends
     done = set()     # id(elem) traced
     paths = []
 
@@ -267,11 +336,22 @@ def trace_pattern(canvas):
                         if id(cp['elem']) not in done:
                             return False               # wait for it
                         inflow += conn_ids.get(id(cp['elem']), [])
-        n = trail.starting_pairs
+            # Merge/split: pairs arriving from other trails at this entry end.
+            mj = marker_out_j.get((id(trail), eloc))
+            if mj:
+                merged = []
+                for rec in mj['inflow']:
+                    it = rec['trail']
+                    if id(it) not in done:
+                        return False                   # wait for the feeder trails
+                    merged += trail_out_ids.get(id(it), [])
+                inflow += _split_slice(mj, trail, merged)
+        n = trail.effective_starting_pairs()
         pair_ids = (inflow + fresh(max(0, n - len(inflow))))[:n] if inflow else fresh(n)
         p, _ = _trace_trail(trail, eloc, pair_ids)
         paths.extend(p)
         pools[id(trail)] = deque(pair_ids[1:])   # passives only — worker stays
+        trail_out_ids[id(trail)] = list(pair_ids)  # handed off at a merge/split
         return True
 
     def trace_conn(conn, force_fresh=False):

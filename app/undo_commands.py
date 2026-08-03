@@ -108,6 +108,32 @@ class JoinTrailsCommand(QUndoCommand):
             _re_add_to_canvas(self._canvas, elem, item)
 
 
+class ToggleJunctionMarkerCommand(QUndoCommand):
+    """Add or remove a document-level merge/split junction marker (Phase C M2).
+
+    A marker is a plain {'x', 'y'} dict on canvas._junction_markers, not an
+    element, so it gets its own command rather than capture/apply_state.
+    """
+
+    def __init__(self, canvas, marker, add: bool):
+        super().__init__("Add junction" if add else "Remove junction")
+        self._canvas = canvas
+        self._marker = dict(marker)
+        self._add = add
+
+    def _do(self, add):
+        if add:
+            self._canvas.add_junction_marker(self._marker)
+        else:
+            self._canvas.remove_junction_marker(self._marker)
+
+    def redo(self):
+        self._do(self._add)
+
+    def undo(self):
+        self._do(not self._add)
+
+
 class EditElementsCommand(QUndoCommand):
     """Undo/redo a set of element data changes.
 

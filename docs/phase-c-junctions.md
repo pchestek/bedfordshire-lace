@@ -19,6 +19,12 @@ Builds on the Phase B thread layer (committed `8ea109a`).
 4. **True merge = one wider trail** (model (a)): merging two parallel trails
    produces a single trail whose pair count is the sum (worker accounting per
    the width formula), symmetric with how Join produces one longer trail.
+   **CORRECTED 2026-07-20 (see §11 UPDATE):** the user's merges are NOT
+   side-by-side parallel trails collapsing into one — a merge is a **Y-junction**
+   where two trails arrive at a point from different directions and continue as
+   a separate, wider trail C the user also draws. A, B, C stay three distinct
+   trails linked by an explicit marker; nothing is averaged or replaced. Pair
+   count C = A+B still holds (worker accounting unchanged).
 5. **Build order**: junction model + count-flagging first (delivers the
    `pair-counts.blace` ask), then true merge/split, then crossings.
 
@@ -177,6 +183,83 @@ persistence for junction overrides.
 
 ## 11. Sub-questions
 
+> **UPDATE 2026-08-02 — MERGE confirmed in-app + real-lace geometry landed;
+> SPLIT is next.** Book-grounded in Underwood *20 Lessons* Lesson 12 ("dividing
+> and re-joining trails", Figs 12a/12c/12d) and Lesson 11 (asymmetric join). Key
+> finding: a join has the two trails run **side by side (adjacent) until a single
+> join pin**, where the workers meet, one demotes to a passive, and the clothwork
+> continues as one — **outer edges continuous, inner edges meet at one notch, no
+> width jump**. The symmetric (L12) and asymmetric (L11) joins are the *same*
+> construction (C = A+B, one worker demoted, (pairs−1) width); they differ only in
+> hand-working sequence and leg widths, so ONE geometry pass serves both.
+>
+> **Merge geometry impl.** Each merge LEG's centreline is bent near the join
+> (`Trail.merge_reshape`, a cubic-Hermite blend in `compute_geometry`) so it runs
+> adjacent to the trunk, its outer edge landing on the trunk edge; driven by
+> `canvas.recompute_merge_geometry()` (offset = trunk_half_width − leg_half_width
+> along the trunk normal, arriving parallel to the trunk). To keep pins in sync
+> with the reshaped edges, `trail_edge_pinholes` gained an optional `centerline=`
+> override (`_rows_from_polyline`). `canvas._tidy_merge_notch()` then converges
+> both inner edges to a single notch point and suppresses inner pins past it.
+> Blend length = min(0.85·leg_len, max(6·delta, 18 mm)) for a physical-looking
+> sweep. Two rounds of user review tuned out (a) a too-sharp bend and (b) a
+> crossed inner-edge "lens". Residual: a tiny hook at the notch (minor).
+> Also added: on-canvas pair-count labels (`trail_pair_count_item.py`,
+> `Trail.pair_count_points`) — start count + running count after each manual
+> add/cut. **Committed this session.**
+>
+> **SPLIT — the immediate next step.** Routing already works (`_split_slice`);
+> the DIVIDE geometry (Fig 12b, the mirror of the merge) is NOT built:
+> `recompute_merge_geometry` only handles 1-outflow junctions. Mirror it for
+> 1-inflow / ≥2-outflow (bend the two OUTFLOW legs to run adjacent to the trunk as
+> they leave), reuse `_tidy_merge_notch` for the divide notch, then test the split
+> end-to-end in-app. Then `routing_override` persistence closes out M2.
+>
+> ---
+> **UPDATE 2026-07-20 — M2 (merge/split) IMPLEMENTED; needs in-app test; NOT yet
+> committed.** M1 (colour routing + auto-narrow) was confirmed working in-app on
+> this date, completing M1.
+>
+> **Model corrected (supersedes decision 4's "side-by-side parallel" framing).**
+> A merge is a **Y-junction**: two trails (A, B) arrive at a shared point from
+> different directions and continue as one wider trail (C) that the user draws
+> separately. A split is the inverse (one trail in, two out). Merge and split are
+> the *same* junction — the trails' ▶ directions decide (an end whose ▶ *exits*
+> at the point is an inflow; an end whose ▶ *enters* is an outflow). So merge =
+> ≥2 inflow + 1 outflow, split = 1 inflow + ≥2 outflow.
+>
+> **Interaction — a Merge/Split tool** (`M` key + toolbar button), built to work
+> "like add/cut pairs" (user's ask): click where trail ends meet → snaps to the
+> nearest trail endpoint and drops a **document-level junction marker** (`{x,y}`,
+> saved in `.blace` **version 2**, back-compatible); click a marker to remove.
+> Undoable (`ToggleJunctionMarkerCommand`). Document-level (not on a trail)
+> because C / the split arms may not be drawn yet when the user marks the point —
+> whatever ends reach it later participate. Rendered as a small purple diamond
+> (`app/junction_marker_item.py`), suppressed in print/export.
+>
+> **Pair routing** (`thread_tracer.py`): `_build_marker_junctions` groups trail
+> ends around each marker; `trace_trail` sources a trail's inflow pairs from the
+> junction's inflow trails (`trail_out_ids`), concatenating for a merge and
+> `_split_slice`-ing for a split (worker stays; a merge demotes the extra worker
+> to a passive; a split promotes a passive per new arm). Conservation:
+> pairs-in = pairs-out.
+>
+> **Auto-set width (user asked).** A merge's OUTPUT trail count is DERIVED = sum
+> of the arms' pairs (C = A+B — NOT A+B+1; the +1 the user first named is the
+> *width*, already produced by the (pairs-1) rule since the demoted worker takes
+> a column). Impl: `Trail.implicit_starting_pairs` (derived, not saved) +
+> `effective_starting_pairs()`; `canvas.recompute_merge_pairs()` runs first in
+> the recompute chain. A complete merge therefore never mismatches; the count
+> warning (`junctions.marker_warnings`) fires only for a **split** whose arms
+> don't sum to the trunk (arms stay user-set — dividing the trunk is a design
+> choice).
+>
+> **Deferred:** closed trails; connector-in-a-marker; `routing_override`
+> persistence (still TODO for M2 completeness). Verified headless (merge, split,
+> mismatch, incomplete, save/load v2, undo/redo, auto-set follow + revert; no
+> regression on existing patterns). Awaiting the user's interactive in-app test
+> before commit.
+>
 > **UPDATE 2026-07-16 — auto-narrow RESUMED and reworked (commits `646fd31`,
 > `fa65299`); needs in-app testing.** The 2026-06-28 pause (below) is lifted.
 >

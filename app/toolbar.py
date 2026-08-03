@@ -19,6 +19,7 @@ TOOL_DEFINITIONS = [
     ("cloth_figure", "C",  "Cloth\nFigure", False),
     None,
     ("pair_flow",    "F",  "Pair\nFlow",    True),
+    ("junction",     "M",  "Merge\nSplit",  True),
     ("start_point",  ".",  "Start\nPoint",  False),
 ]
 

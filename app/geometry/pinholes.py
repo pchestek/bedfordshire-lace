@@ -39,8 +39,39 @@ import math
 from app.geometry.bezier import sample_uniform
 
 
+def _rows_from_polyline(polyline, step):
+    """Uniformly resample a polyline every `step` mm, returning [(pt, unit_tan)]
+    — the same shape sample_uniform() yields, so it can drive the row-walk when
+    the centreline has been reshaped (e.g. a merge leg bent to run adjacent to
+    the trunk) and no longer matches the bezier `segs`."""
+    pts = [(float(x), float(y)) for x, y in polyline]
+    if len(pts) < 2:
+        return []
+    arcs = [0.0]
+    for i in range(1, len(pts)):
+        arcs.append(arcs[-1] + math.hypot(pts[i][0] - pts[i-1][0],
+                                          pts[i][1] - pts[i-1][1]))
+    total = arcs[-1]
+    rows = []
+    d = 0.0
+    j = 0
+    while d <= total + 1e-9:
+        while j < len(pts) - 2 and arcs[j+1] < d:
+            j += 1
+        seg = (arcs[j+1] - arcs[j]) or 1.0
+        t = (d - arcs[j]) / seg
+        x = pts[j][0] + t * (pts[j+1][0] - pts[j][0])
+        y = pts[j][1] + t * (pts[j+1][1] - pts[j][1])
+        tx, ty = pts[j+1][0] - pts[j][0], pts[j+1][1] - pts[j][1]
+        L = math.hypot(tx, ty) or 1.0
+        rows.append(((x, y), (tx / L, ty / L)))
+        d += step
+    return rows
+
+
 def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
-                        cusps=None, closed=False, half_width_fn=None):
+                        cusps=None, closed=False, half_width_fn=None,
+                        centerline=None):
     """
     Place staggered pinholes along the two edge polylines.
 
@@ -84,7 +115,10 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
     # lacemaker turns a sharp corner: a single pin used two or three times.  The
     # outer (convex) edge keeps one pin per row along its spike.
     half_step = pin_spacing_mm / 2.0
-    rows = sample_uniform(segs, half_step, n_dense=50, start_offset=0.0)
+    if centerline is not None:
+        rows = _rows_from_polyline(centerline, half_step)
+    else:
+        rows = sample_uniform(segs, half_step, n_dense=50, start_offset=0.0)
 
     def hw_at(x, y, side=None):
         return half_width_fn(x, y, side) if half_width_fn else half_width
