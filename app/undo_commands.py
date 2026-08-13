@@ -44,16 +44,23 @@ class RemoveElementsCommand(QUndoCommand):
         super().__init__(description)
         self._canvas = canvas
         self._pairs = list(pairs)  # [(element, item), ...]
+        self._pruned_markers = []  # junction markers orphaned by this delete
 
     def redo(self):
         for _, item in self._pairs:
             self._canvas.scene().removeItem(item)
             self._canvas.remove_element(item)
+        # Deleting a merge/split's trails can strand its junction marker; clear
+        # any now-orphaned markers as part of the same (undoable) delete.
+        self._pruned_markers = self._canvas.prune_orphaned_markers()
 
     def undo(self):
         for element, item in self._pairs:
             self._canvas.scene().addItem(item)
             _re_add_to_canvas(self._canvas, element, item)
+        for marker in self._pruned_markers:
+            self._canvas.add_junction_marker(marker)
+        self._pruned_markers = []
 
 
 class MergeTrailsCommand(QUndoCommand):
@@ -132,6 +139,37 @@ class ToggleJunctionMarkerCommand(QUndoCommand):
 
     def undo(self):
         self._do(not self._add)
+
+
+class SetTrailPairsCommand(QUndoCommand):
+    """Change an existing trail's starting pair count in place (edit-after-draw).
+
+    Sets `starting_pairs` and rebuilds that trail's geometry; the rest of the
+    recompute chain (merge auto-set, threads, warnings, labels) runs from the
+    undo stack's indexChanged handler, so a leg feeding a merge re-derives the
+    trunk automatically.
+    """
+
+    def __init__(self, canvas, trail, new_pairs: int):
+        super().__init__("Change pairs")
+        self._canvas = canvas
+        self._trail = trail
+        self._old = trail.starting_pairs
+        self._new = int(new_pairs)
+
+    def _set(self, n):
+        self._trail.starting_pairs = n
+        self._trail.compute_geometry()
+        for elem, item in self._canvas._elements:
+            if elem is self._trail:
+                item.update_data(self._trail)
+                break
+
+    def redo(self):
+        self._set(self._new)
+
+    def undo(self):
+        self._set(self._old)
 
 
 class EditElementsCommand(QUndoCommand):

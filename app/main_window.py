@@ -201,7 +201,11 @@ class MainWindow(QMainWindow):
         # Join button: enabled when exactly 2 open trails are selected
         self._options_bar.select_page().join_requested.connect(
             self._canvas.join_selected_trails)
-        self._canvas.scene().selectionChanged.connect(self._update_join_button)
+        self._canvas.scene().selectionChanged.connect(self._update_select_page)
+        # Edit-after-draw: change a single selected trail's pair count in place.
+        self._pairs_trail = None
+        self._options_bar.select_page().pairs_changed.connect(
+            self._on_pairs_edited)
 
         # Keep toolbar buttons and options bar in sync with keyboard shortcuts
         self._canvas.tool_changed.connect(self._on_tool_changed_by_canvas)
@@ -234,15 +238,31 @@ class MainWindow(QMainWindow):
     def _on_tool_selected(self, name: str):
         self._canvas.set_tool_by_name(name)
         self._options_bar.set_tool(name)
+        self._update_select_page()
 
     def _on_tool_changed_by_canvas(self, name: str):
         """Sync toolbar button and options bar when tool changes via keyboard."""
         self._toolbar.set_active(name)
         self._options_bar.set_tool(name)
+        self._update_select_page()
 
-    def _update_join_button(self):
-        self._options_bar.select_page().set_join_enabled(
-            self._canvas.can_join_selection())
+    def _update_select_page(self):
+        page = self._options_bar.select_page()
+        page.set_join_enabled(self._canvas.can_join_selection())
+        # Pair-count editor: shown for a single selected trail; disabled (shown
+        # greyed) when the count is auto-set by a merge.
+        trail = self._canvas.selected_single_trail()
+        self._pairs_trail = trail
+        if trail is None:
+            page.show_pairs(None)
+        elif getattr(trail, 'implicit_starting_pairs', None) is not None:
+            page.show_pairs(trail.effective_starting_pairs(), editable=False)
+        else:
+            page.show_pairs(trail.starting_pairs, editable=True)
+
+    def _on_pairs_edited(self, value: int):
+        if self._pairs_trail is not None:
+            self._canvas.change_trail_pairs(self._pairs_trail, value)
 
     def _toggle_thread_layer(self):
         self._canvas.toggle_thread_layer()

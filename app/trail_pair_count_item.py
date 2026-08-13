@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QPen, QBrush, QFont, QPainterPath
 from PySide6.QtWidgets import QGraphicsItem
 
 from app import render_state
+from app.text_path import fill_text_centered
 
 _H_MM = 3.4                       # label pill height
 _PIX = 3                          # ~3 mm text at scene scale
@@ -68,5 +69,8 @@ class TrailPairCountItem(QGraphicsItem):
             painter.setPen(QPen(QColor('#2f7d32'), 0.25))       # green, distinct
             painter.setBrush(QBrush(QColor(255, 255, 255, 225)))
             painter.drawRoundedRect(r, 1.0, 1.0)
-            painter.setPen(QPen(QColor('#1b5e20')))
-            painter.drawText(r, Qt.AlignmentFlag.AlignCenter, str(l['count']))
+            # Draw the number as filled glyph OUTLINES (a QPainterPath), not
+            # rasterised glyphs — rasterising text under the scene's zoom
+            # transform can crash Qt/FreeType ("render glyph failed").
+            fill_text_centered(painter, font, str(l['count']), r,
+                               QColor('#1b5e20'))

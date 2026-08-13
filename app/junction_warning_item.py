@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QPen, QBrush, QFont, QPainterPath
 from PySide6.QtWidgets import QGraphicsItem
 
 from app import render_state
+from app.text_path import fill_text_centered
 
 _R_MM = 1.8
 _FLASH_R_MM = 4.5             # highlight ring shown when a warning is clicked
@@ -71,8 +72,7 @@ class JunctionWarningItem(QGraphicsItem):
         font = QFont()
         font.setPixelSize(3)           # ~3 mm at scene scale
         font.setBold(True)
-        painter.setFont(font)
-        painter.setPen(QPen(QColor('white')))
         for w in self._warnings:
             r = QRectF(w['x'] - _R_MM, w['y'] - _R_MM, 2 * _R_MM, 2 * _R_MM)
-            painter.drawText(r, Qt.AlignmentFlag.AlignCenter, '!')
+            # Filled outline, not a rasterised glyph — see app/text_path.py.
+            fill_text_centered(painter, font, '!', r, QColor('white'))

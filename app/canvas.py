@@ -494,6 +494,30 @@ class LaceCanvas(QGraphicsView):
         triggers when it's pushed/undone."""
         self._marker_layer.set_markers(self._junction_markers)
 
+    def prune_orphaned_markers(self):
+        """Drop junction markers that no longer have any trail end near them —
+        e.g. after their trails were deleted, which would otherwise leave a
+        stranded diamond that only the Merge/Split tool could remove.  A marker
+        can only be created snapped to a trail endpoint, so 'no trail near it'
+        always means orphaned.  Returns the removed markers (for undo)."""
+        import math
+        from app.elements.trail import Trail
+        from app.thread_tracer import _CONN_SNAP_MM
+        trails = [e for e, _ in self._elements
+                  if isinstance(e, Trail) and not e.closed and len(e.waypoints) >= 2]
+
+        def has_trail(m):
+            for t in trails:
+                for wp in (t.waypoints[0], t.waypoints[-1]):
+                    if math.hypot(wp[0] - m['x'], wp[1] - m['y']) <= _CONN_SNAP_MM:
+                        return True
+            return False
+
+        removed = [dict(m) for m in self._junction_markers if not has_trail(m)]
+        for m in removed:
+            self.remove_junction_marker(m)
+        return removed
+
     def recompute_merge_pairs(self):
         """Derive each merge output trail's pair count from its incoming trails
         (Phase C M2 auto-set).  A merge junction (one outflow trail, ≥1 inflow)
@@ -537,11 +561,18 @@ class LaceCanvas(QGraphicsView):
                 trail_items[id(t)][1].update_data(t)
 
     def recompute_merge_geometry(self):
-        """Bend each merge LEG near the join so it runs adjacent to the merged
-        trunk (outer edge continuous), instead of the legs converging to the
+        """Bend each junction LEG near the join so it runs adjacent to the single
+        wide TRUNK (outer edge continuous), instead of the legs converging to the
         centre point and the trunk popping to full width.  This is the real-lace
-        join geometry (Underwood Lesson 12): the two trails run side by side and
+        join geometry (Underwood Lesson 12): the trails run side by side and
         become one at the join pin; outer edges continuous, inner edges meet.
+
+        Serves BOTH a **merge** (≥2 inflow legs + 1 outflow trunk — the legs
+        arrive and continue as the trunk) and a **split / divide** (1 inflow
+        trunk + ≥2 outflow legs — the trunk parts into the legs).  Same
+        construction: the multi-side trails are the legs, the single-side trail
+        is the trunk.  `_apply_merge_reshape` reverses on each leg's join end, so
+        the trunk's into-body direction works as the tangent for both.
 
         Sets each leg's derived `merge_reshape` (a centreline bend to a target
         offset from the marker by trunk_half_width − leg_half_width, arriving
@@ -585,18 +616,26 @@ class LaceCanvas(QGraphicsView):
             n = math.hypot(dx, dy) or 1.0
             return dx / n, dy / n
 
+        def trunk_and_legs(mj):
+            # (trunk, [legs]) for a merge (1 outflow, ≥2 inflow) or a split
+            # (1 inflow, ≥2 outflow); (None, None) otherwise.
+            if len(mj['outflow']) == 1 and len(mj['inflow']) >= 2:
+                return mj['outflow'][0]['trail'], [r['trail'] for r in mj['inflow']]
+            if len(mj['inflow']) == 1 and len(mj['outflow']) >= 2:
+                return mj['inflow'][0]['trail'], [r['trail'] for r in mj['outflow']]
+            return None, None
+
         mjs = _build_marker_junctions(self._junction_markers, trails) \
             if self._junction_markers else []
         for mj in mjs:
-            if len(mj['outflow']) != 1 or not mj['inflow']:
+            trunk, legs = trunk_and_legs(mj)
+            if trunk is None:
                 continue
-            trunk = mj['outflow'][0]['trail']
             px, py = mj['x'], mj['y']
-            d = into_dir(trunk, which_end(trunk, px, py))   # trunk downstream
+            d = into_dir(trunk, which_end(trunk, px, py))   # trunk into-body dir
             nx, ny = -d[1], d[0]                             # trunk left normal
             h_trunk = half_w(trunk.effective_starting_pairs())
-            for rec in mj['inflow']:
-                leg = rec['trail']
+            for leg in legs:
                 if len(leg.waypoints) < 2:
                     continue
                 delta = h_trunk - half_w(leg.effective_starting_pairs())
@@ -619,21 +658,21 @@ class LaceCanvas(QGraphicsView):
                 t.compute_geometry()
                 trail_items[id(t)][1].update_data(t)
 
-        # Tidy the join: where two legs' inner edges cross, trim both to the
-        # crossing point (a clean notch) and hide the inner pins beyond it.
+        # Tidy the join: converge the two legs' inner edges to a single notch.
         for mj in mjs:
-            if len(mj['outflow']) == 1 and len(mj['inflow']) == 2:
-                self._tidy_merge_notch(mj, trail_items)
+            trunk, legs = trunk_and_legs(mj)
+            if trunk is not None and len(legs) == 2:
+                self._tidy_merge_notch(mj, trunk, legs, trail_items)
 
-    def _tidy_merge_notch(self, mj, trail_items):
-        """For a two-leg merge, make both legs' INNER edges converge to a single
-        notch point (the midpoint of their tips ≈ the join pin), instead of
-        overrunning into a crossed lens or ending short with a gap.  Each inner
-        edge is trimmed of any points past the notch (measured along the trunk's
-        downstream direction) and ended exactly at the notch; inner pins past the
-        notch are suppressed (hidden from the pricking).  Idempotent."""
+    def _tidy_merge_notch(self, mj, trunk, legs, trail_items):
+        """For a two-leg junction (merge or split), make both legs' INNER edges
+        converge to a single notch point (the midpoint of their tips ≈ the join
+        pin), instead of overrunning into a crossed lens or ending short with a
+        gap.  Each inner edge is trimmed of any points past the notch (measured
+        along the trunk's into-body direction) and ended exactly at the notch;
+        inner pins past the notch are suppressed (hidden from the pricking).
+        Idempotent."""
         import math
-        trunk = mj['outflow'][0]['trail']
         px, py = mj['x'], mj['y']
 
         # Trunk downstream direction d at the join (points into the trunk body).
@@ -647,8 +686,7 @@ class LaceCanvas(QGraphicsView):
         dx, dy = dx / dn, dy / dn
 
         info = []
-        for rec in mj['inflow']:
-            leg = rec['trail']
+        for leg in legs:
             it = trail_items.get(id(leg))
             if it is None or not leg.left_edge or not leg.right_edge:
                 return
@@ -664,17 +702,25 @@ class LaceCanvas(QGraphicsView):
                          'is_left': is_left, 'side': 'a' if is_left else 'b',
                          'oriented': oriented, 'tip': oriented[-1]})
 
+        from app.elements.trail import _PAIR_WIDTH_MM
         t0, t1 = info[0]['tip'], info[1]['tip']
         notch = ((t0[0] + t1[0]) / 2.0, (t0[1] + t1[1]) / 2.0)
+        # Trim the last stretch and let the inner edge converge straight into the
+        # notch, instead of running flat then jumping to it (which made a beak).
+        converge = _PAIR_WIDTH_MM * 1.3
 
         for inf in info:
             oriented = inf['oriented']
-            # Keep the body up to the notch (drop points downstream of it), end
-            # exactly at the notch so the two inner edges meet there.
+            # Keep the body up to the notch (drop points downstream of it)...
             kept = [p for p in oriented
                     if (p[0]-notch[0]) * dx + (p[1]-notch[1]) * dy <= 1e-9]
             if not kept:
                 kept = [oriented[0]]
+            # ...then drop the flat tail within `converge` of the notch so the
+            # final segment is one clean diagonal into it (a proper V notch).
+            while len(kept) > 1 and \
+                    math.hypot(kept[-1][0]-notch[0], kept[-1][1]-notch[1]) < converge:
+                kept.pop()
             trimmed = kept + [notch]
             new_poly = trimmed if inf['join_end'] == 'end' else list(reversed(trimmed))
             leg = inf['leg']
@@ -682,9 +728,16 @@ class LaceCanvas(QGraphicsView):
                 leg.left_edge = [new_poly]
             else:
                 leg.right_edge = [new_poly]
+            # Hide inner pins past the notch OR in the trimmed converge zone.
+            # Use a dedicated flag so crossing-suppression (which runs next and
+            # rewrites 'suppressed') preserves it — see _apply_pin_suppression.
             for p in leg.pin_positions:
-                if p.get('side') == inf['side'] and \
-                        (p['x']-notch[0]) * dx + (p['y']-notch[1]) * dy > 1e-9:
+                if p.get('side') != inf['side']:
+                    continue
+                past = (p['x']-notch[0]) * dx + (p['y']-notch[1]) * dy > 1e-9
+                near = math.hypot(p['x']-notch[0], p['y']-notch[1]) < converge
+                p['notch_hidden'] = bool(past or near)
+                if p['notch_hidden']:
                     p['suppressed'] = True
             inf['item'].update_data(leg)
 
@@ -855,7 +908,7 @@ class LaceCanvas(QGraphicsView):
             changed = False
             for pin in trail.pin_positions:
                 was = pin.get('suppressed', False)
-                now = False
+                now = pin.get('notch_hidden', False)   # keep merge/split notch hides
                 for (px, py), R in zones:
                     if math.hypot(pin['x'] - px, pin['y'] - py) < R:
                         now = True
@@ -874,6 +927,21 @@ class LaceCanvas(QGraphicsView):
         sel = [i for i in self._scene.selectedItems()
                if isinstance(i, TrailItem) and not i.element.closed]
         return len(sel) == 2
+
+    def selected_single_trail(self):
+        """The Trail if exactly one trail is selected, else None (for the
+        edit-after-draw pair-count editor)."""
+        from app.elements.trail import TrailItem
+        sel = [i for i in self._scene.selectedItems()
+               if isinstance(i, TrailItem)]
+        return sel[0].element if len(sel) == 1 else None
+
+    def change_trail_pairs(self, trail, new_pairs):
+        """Set an existing trail's starting pair count (undo-able)."""
+        from app.undo_commands import SetTrailPairsCommand
+        if trail is None or int(new_pairs) == trail.starting_pairs:
+            return
+        self._undo_stack.push(SetTrailPairsCommand(self, trail, int(new_pairs)))
 
     def join_selected_trails(self):
         """Join two selected trails end-to-end into one trail (undo-able)."""

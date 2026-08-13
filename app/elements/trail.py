@@ -659,14 +659,14 @@ class TrailItem(QGraphicsItem):
         if not render_state.output_rendering:
             # Free pair-flow event markers (+1, −2, …) near each event pin.
             if self._trail.free_events:
+                from app.text_path import fill_text_at
                 font = QFont()
                 font.setPixelSize(2)  # ~2mm tall at scene scale
-                painter.setFont(font)
-                painter.setPen(QPen(color))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
                 for e in self._trail.free_events:
                     glyph = ('−' if e['is_cut'] else '+') + str(e['count'])
-                    painter.drawText(QPointF(e['x'] + 0.6, e['y'] - 0.4), glyph)
+                    # Filled outline, not a rasterised glyph — see text_path.py.
+                    fill_text_at(painter, font, glyph,
+                                 e['x'] + 0.6, e['y'] - 0.4, color)
             # Direction markers (▶ triangles at each endpoint).
             self._draw_direction_markers(painter)
 

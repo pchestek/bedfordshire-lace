@@ -9,6 +9,7 @@ class _SelectPage(QWidget):
     """Options bar content for the Select tool."""
 
     join_requested = Signal()
+    pairs_changed = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -16,11 +17,28 @@ class _SelectPage(QWidget):
         layout.setContentsMargins(8, 0, 8, 0)
         layout.setSpacing(8)
 
-        lbl = QLabel(
-            "Select — click: select  |  Tab: cycle  |  Alt+click: cycle overlapping  |  "
-            "Shift+click: add/remove  |  [ / ]: rotate 5°  |  arrows: nudge  |  Ctrl+D: duplicate")
-        lbl.setStyleSheet("color: #606060; font-size: 9pt;")
-        layout.addWidget(lbl)
+        # Pair-count editor for a single selected trail (edit-after-draw).
+        # Placed FIRST so it's the obvious thing when a trail is selected.
+        self._pairs_lbl = QLabel("Pairs:")
+        self._pairs_lbl.setStyleSheet("font-size: 9pt; font-weight: 600;")
+        layout.addWidget(self._pairs_lbl)
+        self._pairs_spin = QSpinBox()
+        self._pairs_spin.setRange(3, 30)
+        self._pairs_spin.setFixedWidth(52)
+        self._pairs_spin.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._pairs_spin.setToolTip("Pair count of the selected trail")
+        self._pairs_spin.valueChanged.connect(self.pairs_changed)
+        layout.addWidget(self._pairs_spin)
+        self._pairs_lbl.setVisible(False)
+        self._pairs_spin.setVisible(False)
+
+        self._hint = QLabel(
+            "Select — click to select · Tab cycle · Shift+click multi · "
+            "[ / ] rotate · arrows nudge · Ctrl+D duplicate")
+        self._hint.setStyleSheet("color: #606060; font-size: 9pt;")
+        layout.addWidget(self._hint)
+
+        layout.addStretch()
 
         self._join_btn = QPushButton("Join  [J]")
         self._join_btn.setFixedHeight(22)
@@ -31,10 +49,23 @@ class _SelectPage(QWidget):
         self._join_btn.clicked.connect(self.join_requested)
         layout.addWidget(self._join_btn)
 
-        layout.addStretch()
-
     def set_join_enabled(self, enabled: bool):
         self._join_btn.setEnabled(enabled)
+
+    def show_pairs(self, value, editable=True):
+        """Show the pair-count editor at `value` (None hides it).  `editable`
+        False shows the value greyed out — e.g. a merge output whose count is
+        auto-set."""
+        shown = value is not None
+        self._pairs_lbl.setVisible(shown)
+        self._pairs_spin.setVisible(shown)
+        if not shown:
+            return
+        self._pairs_spin.blockSignals(True)
+        self._pairs_spin.setValue(int(value))
+        self._pairs_spin.blockSignals(False)
+        self._pairs_spin.setEnabled(editable)
+        self._pairs_lbl.setText("Pairs:" if editable else "Pairs (auto):")
 
 
 class _BlankPage(QWidget):
