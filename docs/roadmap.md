@@ -53,7 +53,14 @@ bobbins travel through the pattern.
     Lesson 12): legs bent to run adjacent, outer edges continuous into the trunk,
     inner edges converging to one clean notch — no width pop; deleting a junction's
     trails auto-removes its marker. Still TODO: `routing_override` persistence.
-  - **M3 — crossings as pair junctions** ⬜ (the 2+2 interleave at an X).
+  - **M3 — crossings as pair junctions** ⬜ (pairs interleaving at an X). The
+    4-pin crossing geometry already exists (Phase B); M3 is a thread-layer job.
+    Model Underwood Fig 6a (p.38): 4 pins a/b/c/d, workers wrap the top(a)/
+    bottom(d) apex pins, each trail continuous through (A→A, B→B). Steps: (1) tag
+    the crossing as a junction, (2) **fix `worker_order` routing through the
+    crossing-suppressed pins** (the deferred Phase B bug — route via the apex
+    pins), (3) verify colours flow across the X in the `W` view, (4) optional
+    2+2 interleave rendering. See phase-c-junctions.md §9.
 - **Phase D — ⬜** pair-flow rules for the deferred elements (bud, cloth figure,
   kiss stitch); lands _with_ those tools.
 
@@ -92,8 +99,12 @@ bobbins travel through the pattern.
      Lesson 12), edit-after-draw pair counts, orphaned-marker cleanup, and a
      text-rendering crash fix (glyphs drawn as vector outlines).
    - **Still TODO:** per-junction `routing_override` persistence.
-4. **M3 — crossings-as-junctions** + fix `worker_order` routing through
-   crossing-suppressed pins.
+4. **M3 — crossings-as-junctions** (thread-layer; geometry already done).
+   Model Underwood Fig 6a (p.38, 4 pins a/b/c/d — no centre pin; workers wrap
+   the top/bottom apex pins; each trail continuous A→A/B→B). Core work: fix
+   `worker_order` routing through crossing-suppressed pins so the worker wraps
+   the apex pins, then colours flow across the X. Full step breakdown in
+   phase-c-junctions.md §9.
 
 > Design detail for Phase C lives in [phase-c-junctions.md](phase-c-junctions.md).
 

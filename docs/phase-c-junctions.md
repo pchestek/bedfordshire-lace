@@ -157,12 +157,58 @@ narrow the trail or not.
   (−1 worker per extra outgoing). Needs a persistent representation (the inverse
   of merge isn't just "one element"), TBD when we build it.
 
-## 9. Crossings (last)
+## 9. Crossings — M3 (last junction kind)
 
-The 4-pin crossing already exists geometrically (Phase B `crossings.py`). Phase C
-turns it into a crossing-kind junction: 2+2 pairs interleave per Fig 6e/6f.
-Also fixes the deferred Phase B gap where `worker_order` routes through
-crossing-suppressed pins.
+The 4-pin crossing already exists geometrically (Phase B `crossings.py` +
+`elements/crossing.py`): real trail–trail crossings are detected, the `Crossing`
+element places pins, and `_apply_pin_suppression` hides the trail pins inside the
+overlap.  M3 turns it into a **crossing-kind junction** in the pair-flow layer.
+
+**Book model (Underwood Lesson 6, Pattern 6 "Border with crossing trails",
+p.38–40).** Two methods; model the first.
+- **Fig 6a** — equal-width trails crossing at ~90°. FOUR pins: **a** (top),
+  **b** (left), **c** (right), **d** (bottom).  Both workers come to the top
+  joint pin **a** (twist, cloth stitch, twist, pin a, cloth stitch), then each
+  works back through the passives of its own side to the side pins **b** & **c**;
+  the same happens at the bottom apex **d**.  So the two workers meet/wrap at the
+  **top (a) and bottom (d) apex pins**; **b/c are side turning pins**.  This
+  MATCHES the app's existing 4-pin crossing — **no centre pin is needed**
+  (resolved 2026-08-12 from p.38).
+- **Fig 6b** — older, trails of different widths at different angles; a worker
+  can become a passive.  More versatile but "may end up with too many or too few
+  pairs".  DEFER (model Fig 6a first).
+- **Pair continuity: A→A, B→B.**  Passives "all change place" is the lateral
+  weave inside the block; the geometry carries each trail's pairs to its OWN
+  outgoing arm, so each trail is topologically continuous through the X and its
+  colours flow straight along it (no A↔B swap).  Conservation is per trail; no
+  count constraint (unlike merge/split), so crossing validation is minimal.
+
+**Concrete steps.**
+1. **Crossing as a junction (analysis).** Tag each `Crossing` as a
+   `crossing`-kind junction; identify its four arms (A in/out, B in/out) with the
+   routing rule A-in→A-out, B-in→B-out.
+2. **Fix `worker_order` through the crossing (the core bug + deferred Phase B
+   gap).** `worker_order` is baked at pin-placement, BEFORE crossings exist, so
+   it still lists the pins that later get suppressed — the tracer then routes the
+   worker THROUGH the suppressed overlap.  Rebuild the crossing stretch of each
+   trail's `worker_order` to route via the apex pins (top **a** / bottom **d**),
+   with **b/c** as the side turns.  Likely a post-process in `recompute_crossings`
+   (canvas knows both the crossing pins and the trails).
+3. **Route colours through the crossing (thread layer).** With `worker_order`
+   fixed, `trace_pattern` replays each trail continuously; verify in the `W` view
+   that both trails keep their colours across the X and the worker zig-zag is
+   clean (no line through the dead overlap).
+4. **(Optional / stretch) 2+2 interleave rendering** — draw the passives visibly
+   weaving through each other in the block.  Cosmetic (pins/worker are what the
+   pricking needs); defer unless wanted.
+5. **Test.** New `crossing-test.blace` (two trails crossing at an angle) +
+   existing `corner-trace.blace` (has crossings; 4 warnings today).  Press `W`,
+   confirm colours interleave and the worker wraps the apex pins; regression on
+   all patterns.
+
+Steps 1–3 are the deliverable (correct pins + colours); Step 4 is polish.  Effort
+is smaller in surface area than M2 (no new drawing tool — crossings auto-detect),
+but Step 2's worker routing is the fiddly part.
 
 ## 10. Migration / build order
 
