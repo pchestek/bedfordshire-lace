@@ -709,6 +709,7 @@ class LaceCanvas(QGraphicsView):
         # notch, instead of running flat then jumping to it (which made a beak).
         converge = _PAIR_WIDTH_MM * 1.3
 
+        candidates = []                       # near-notch inner pins, for the join pin
         for inf in info:
             oriented = inf['oriented']
             # Keep the body up to the notch (drop points downstream of it)...
@@ -739,7 +740,23 @@ class LaceCanvas(QGraphicsView):
                 p['notch_hidden'] = bool(past or near)
                 if p['notch_hidden']:
                     p['suppressed'] = True
-            inf['item'].update_data(leg)
+                if near and not past:
+                    candidates.append(
+                        (math.hypot(p['x']-notch[0], p['y']-notch[1]), p))
+
+        # The join is worked with ONE pin between the two workers (Underwood
+        # Lesson 12).  Keep the nearest hidden inner pin, move it onto the notch,
+        # and un-hide it — the redundant ones stay hidden.
+        if candidates:
+            candidates.sort(key=lambda t: t[0])
+            jp = candidates[0][1]
+            jp['x'], jp['y'] = notch[0], notch[1]
+            jp['corner'] = True
+            jp['notch_hidden'] = False
+            jp['suppressed'] = False
+
+        for inf in info:
+            inf['item'].update_data(inf['leg'])
 
     def recompute_pair_labels(self):
         """Position a pair-count label just inside each trail's start.
