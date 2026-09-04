@@ -53,8 +53,8 @@ bobbins travel through the pattern.
     Lesson 12): legs bent to run adjacent, outer edges continuous into the trunk,
     inner edges converging to one clean notch — no width pop; deleting a junction's
     trails auto-removes its marker. Still TODO: `routing_override` persistence.
-  - **M3 — crossings as pair junctions ✅ (Steps 1–3, 2026-08-13).** Each trail's
-    worker now routes through the crossing's 4 shared pins instead of the
+  - **M3 — crossings as pair junctions ✅ (Steps 1–3, confirmed in-app 2026-08-13).**
+    Each trail's worker now routes through the crossing's 4 shared pins instead of the
     suppressed inner pins; both trails visit the 4 pins in different zig-zag
     orders (the interweave — Underwood Fig 6a), each trail keeps its colour
     continuously across the X. Fixed the deferred Phase B `worker_order` bug
