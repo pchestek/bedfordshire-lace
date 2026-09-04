@@ -115,7 +115,41 @@ The rest of the Bedfordshire vocabulary.
 - **Stage 16** Circle trail · **17** Rect tally · **18** Bud · **19** Cloth
   figure.
 - Backlog: tally variants (raised / overlaid / rolled); **kiss stitch** (footside
-  joins).
+  joins); **plait crossings / windmill** (plait-junction; see
+  phase-c-junctions.md §9a — "derive, don't dictate").
+
+### Suggested order & dependencies (set 2026-08-13)
+
+Recommended sequence — quick reuse-heavy wins first, hardest capstone last:
+
+1. **Rect / square tally (17)** — smallest; a variant of the existing leaf tally
+   (same 2-pair woven block, pair-flow already solved). Warm-up.
+2. **Windmill / plait crossing** (backlog, promoted) — already scoped, high value
+   (crossing plaits are everywhere in plaited grounds), self-contained: one
+   centre pin + topological pair routing, derived from the pair count.
+3. **Bud (18)** — self-contained filling motif (spider/bud grounds); builds
+   new-element muscle.
+4. **Circle trail (16)** — ⚠️ GATED by the **closed-trail width fix**
+   ([known-issues.md](known-issues.md) #2): a circle is a closed trail, and
+   closed trails can't yet change width. Either do that fix first (for a true
+   varying-width ring) OR build the circle as a **divide/rejoin ring** using the
+   M2 split+merge already shipped (open-trail arms, sidesteps #2).
+5. **Cloth figure (19)** — capstone, hardest (2D solid clothwork, veins, shaped
+   by add/remove pairs). Do last.
+
+**Two DISTINCT geometry prerequisites — don't conflate them:**
+- **Circle trail** depends on the **closed-trail width fix (#2)** — the *closed
+  ring* path (`_compute_closed_edges`) ignores width events.
+- **Cloth figure** does NOT depend on #2 (a solid leaf is naturally an **open**
+  variable-width band worked tip-to-tip — the open pipeline already handles
+  that). Its real prerequisite is the **sibling pinch/point issue (#1 family)**:
+  where a *wide band's two sides converge to a point*, offset-from-centreline
+  pushes pins across the centreline into the interior. Cloth figures come to
+  points at their tips and vary width heavily, so mature **wide-band pinch
+  handling at points** before tackling them. (#2 would only bite a cloth figure
+  if modeled as a *closed filled region* — a ring/holed motif — not the ordinary
+  solid leaf.) Open Stage-19 design question: shape by centreline + width-events
+  (reuses existing pipeline) vs. draw the outline and derive the weave.
 
 ## 5. Production & workflow — ⬜ planned
 
