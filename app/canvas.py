@@ -895,6 +895,53 @@ class LaceCanvas(QGraphicsView):
         self._crossings = new_crossings
 
         self._apply_pin_suppression(trails)
+        self._reroute_workers_through_crossings(trails)
+
+    def _reroute_workers_through_crossings(self, trails):
+        """Route each crossing trail's worker through the crossing's 4 pins
+        instead of the now-suppressed inner pins (Phase C M3).
+
+        `worker_order` is baked at pin-placement, before crossings exist, so it
+        still zig-zags to the pins that later get suppressed inside the overlap —
+        the tracer then draws the worker straight through the dead overlap.  Here
+        we replace that suppressed run with the crossing's 4 pins, ordered along
+        the trail's travel direction: both trails share the 4 pins but visit them
+        in different zig-zag orders (the interweave — Underwood Fig 6a).  Derived
+        state; recomputed each cycle after _apply_pin_suppression.
+        """
+        import math
+        id_map = {t.id: t for t, _ in trails}
+        for cr, _ in self._crossings:
+            ids = getattr(cr, '_trail_ids', None)
+            if not ids:
+                continue
+            px, py = cr.P
+            pins = [(float(x), float(y)) for x, y in cr.pins()]
+            R = max(math.hypot(x - px, y - py) for x, y in pins) \
+                + 0.5 * PIN_SPACING_MM
+            for tid in ids:
+                t = id_map.get(tid)
+                if t is None or not t.worker_order:
+                    continue
+                wo = t.worker_order
+                inside = [k for k, (x, y) in enumerate(wo)
+                          if math.hypot(x - px, y - py) <= R]
+                if not inside:
+                    continue
+                lo, hi = min(inside), max(inside)
+                before = wo[lo - 1] if lo > 0 else None
+                after = wo[hi + 1] if hi + 1 < len(wo) else None
+                if before and after:
+                    tx, ty = after[0] - before[0], after[1] - before[1]
+                elif before:
+                    tx, ty = px - before[0], py - before[1]
+                elif after:
+                    tx, ty = after[0] - px, after[1] - py
+                else:
+                    tx, ty = 1.0, 0.0
+                ordered = sorted(pins, key=lambda q: (q[0] - px) * tx
+                                                     + (q[1] - py) * ty)
+                t.worker_order = wo[:lo] + ordered + wo[hi + 1:]
 
     def _crossing_key(self, trail_objs, cr):
         ids = getattr(cr, '_trail_ids', None)

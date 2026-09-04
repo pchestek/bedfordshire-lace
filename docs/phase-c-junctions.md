@@ -210,6 +210,22 @@ Steps 1–3 are the deliverable (correct pins + colours); Step 4 is polish.  Eff
 is smaller in surface area than M2 (no new drawing tool — crossings auto-detect),
 but Step 2's worker routing is the fiddly part.
 
+**DONE 2026-08-13 (Steps 1–3).** `canvas._reroute_workers_through_crossings`
+(called at the end of `recompute_crossings`, after `_apply_pin_suppression`):
+for each crossing and each of its two trails, it replaces the trail's suppressed
+worker run with the crossing's **4 shared pins**, ordered by projection onto that
+trail's travel direction.  Both trails visit all 4 pins but in DIFFERENT zig-zag
+orders (verified: trail-a C→D→A→B, trail-b C→A→D→B for the 90° test) — the
+interweave.  Result: no worker line through the dead overlap, each trail keeps
+its colour continuously across the X.  Idempotent (keys off suppressed pins,
+which the apex pins aren't) and stable across repeated `recompute_crossings` /
+`_on_undo_redo`.  Test file `crossing-test.blace` (two 6-pair trails crossing at
+~90°, gitignored/local).  No regression on the 8 patterns.  Step 4 (draw the
+passives visibly weaving) deferred — cosmetic; pins + worker path are correct.
+Note: the no-`worker_order` fallback path (figure-8 / multi-piece trails) already
+skips suppressed pins but does not weave through the crossing pins — minor, rare,
+left as-is.
+
 ### 9a. Plait crossings (windmill / six-pair) — DERIVE, don't dictate
 
 **Distinct from §9's TRAIL crossings.**  A **plait crossing** is where 2-pair
