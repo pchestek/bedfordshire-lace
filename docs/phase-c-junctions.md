@@ -210,6 +210,35 @@ Steps 1–3 are the deliverable (correct pins + colours); Step 4 is polish.  Eff
 is smaller in surface area than M2 (no new drawing tool — crossings auto-detect),
 but Step 2's worker routing is the fiddly part.
 
+### 9a. Plait crossings (windmill / six-pair) — DERIVE, don't dictate
+
+**Distinct from §9's TRAIL crossings.**  A **plait crossing** is where 2-pair
+plaits (braids) meet at a point: two plaits meeting = 4 pairs = a **windmill**
+(one centre support pin); three plaits = 6 pairs = a **six-pair crossing** (also
+one centre pin).  This is *plait-junction* territory (closer to plaited grounds /
+Phase D), NOT the cloth-stitch band crossing of §9.
+
+**Decision (2026-08-13): do not program the crossing STYLE as a user choice —
+derive it from the pair count and leave the bobbin technique to the lacemaker.**
+Rationale:
+- A pricking records **pin positions, not stitches** — real prickings leave the
+  windmill/six-pair choice to the worker.  So for the printable deliverable we
+  place the anchor pin at the meeting point; nothing about the crossing style is
+  encoded.
+- The type is **dictated by how many plaits converge** (Underwood: the "4-pair
+  crossing" Fig 1d p.18 and "six-pair crossing" Fig 2d p.22 are named by count;
+  each is "treat every pair as one thread, then work a cloth-stitch-type
+  crossing").  So we'd never *ask* — at most **auto-label** the junction
+  ("windmill" / "6-pair") derived from the count, as guidance.
+- The only place a model is needed is the **thread-flow layer**, and there only
+  **topological** routing (which pair exits where, pairs conserved) — NOT the
+  exact over-under choreography, which would be almost purely cosmetic.
+
+Tiers: (1) anchor pin at the meeting point [baseline]; (2) optional derived
+label; (3) topological pair routing for the `W` view; (4) stitch-accurate woven
+render [skip unless specifically wanted].  The lacemaker's experience owns the
+actual bobbin work — the boundary a pricking is meant to draw.
+
 ## 10. Migration / build order
 
 Milestone 1 — **junction model + count-flagging**:
