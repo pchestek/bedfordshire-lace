@@ -114,7 +114,7 @@ The rest of the Bedfordshire vocabulary.
 
 - **Stage 16** Circle trail · **17** Rect tally ✅ (confirmed in-app 2026-09-05)
   · **18** Bud · **19** Cloth figure.
-- **Windmill / plait crossing ✅ (2026-09-05, pending in-app confirm)** — a
+- **Windmill / plait crossing ✅ (confirmed in-app 2026-09-05)** — a
   centre pin auto-rendered where drawn plait bodies cross, kind derived from the
   count (2 plaits = windmill, 3 = six-pair). Model 2 (mirrors M3 trail crossings):
   draw plaits between the figures, a pin appears where they cross. Derived, not
@@ -129,8 +129,8 @@ Recommended sequence — quick reuse-heavy wins first, hardest capstone last:
 
 1. **Rect / square tally (17)** — smallest; a variant of the existing leaf tally
    (same 2-pair woven block, pair-flow already solved). Warm-up.
-2. **Windmill / plait crossing** ✅ done 2026-09-05 (pending in-app confirm) —
-   centre pin auto-rendered at plait-body crossings, kind derived from count.
+2. **Windmill / plait crossing** ✅ confirmed in-app 2026-09-05 — centre pin
+   auto-rendered at plait-body crossings, kind derived from count.
    Deferred: topological pair routing through the node.
 3. **Bud (18)** — self-contained filling motif (spider/bud grounds); builds
    new-element muscle.
