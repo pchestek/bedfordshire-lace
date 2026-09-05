@@ -197,6 +197,8 @@ class MainWindow(QMainWindow):
         # Wire the leaf tally ratio spinner → leaf tally tool
         self._options_bar.leaf_tally_page().ratio_changed.connect(
             self._canvas.leaf_tally_tool().set_ratio)
+        self._options_bar.rect_tally_page().ratio_changed.connect(
+            self._canvas.rect_tally_tool().set_ratio)
 
         # Join button: enabled when exactly 2 open trails are selected
         self._options_bar.select_page().join_requested.connect(

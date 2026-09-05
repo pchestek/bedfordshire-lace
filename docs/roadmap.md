@@ -112,8 +112,8 @@ bobbins travel through the pattern.
 
 The rest of the Bedfordshire vocabulary.
 
-- **Stage 16** Circle trail · **17** Rect tally · **18** Bud · **19** Cloth
-  figure.
+- **Stage 16** Circle trail · **17** Rect tally ✅ (2026-09-05, pending in-app
+  confirm) · **18** Bud · **19** Cloth figure.
 - Backlog: tally variants (raised / overlaid / rolled); **kiss stitch** (footside
   joins); **plait crossings / windmill** (plait-junction; see
   phase-c-junctions.md §9a — "derive, don't dictate").

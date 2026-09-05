@@ -144,6 +144,43 @@ class _LeafTallyPage(QWidget):
         return self._spin.value()
 
 
+class _RectTallyPage(QWidget):
+    """Options bar content for the Rect Tally tool."""
+
+    ratio_changed = Signal(float)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 0, 8, 0)
+        layout.setSpacing(6)
+
+        layout.addWidget(QLabel(
+            "Rect Tally — click: set first pin  |  drag: set angle and length  |  release: place"))
+
+        lbl = QLabel("Width ratio:")
+        lbl.setStyleSheet("color: #606060; font-size: 9pt;")
+        layout.addWidget(lbl)
+
+        self._spin = QDoubleSpinBox()
+        self._spin.setRange(0.05, 1.0)
+        self._spin.setSingleStep(0.05)
+        self._spin.setDecimals(2)
+        self._spin.setValue(0.40)
+        self._spin.setFixedWidth(60)
+        self._spin.setToolTip(
+            "Width as a proportion of length (0.40 = tally is 40% as wide as it is long)")
+        self._spin.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        layout.addWidget(self._spin)
+
+        layout.addStretch()
+
+        self._spin.valueChanged.connect(self.ratio_changed)
+
+    def ratio(self) -> float:
+        return self._spin.value()
+
+
 class _PlaitPage(QWidget):
     """Options bar content for the Plait tool."""
 
@@ -219,6 +256,10 @@ class ToolOptionsBar(QWidget):
         self._node_page = _NodePage()
         self._stack.addWidget(self._node_page)       # index 5
 
+        # Index 6 — rect tally page
+        self._rect_tally_page = _RectTallyPage()
+        self._stack.addWidget(self._rect_tally_page) # index 6
+
         self._stack.setCurrentIndex(0)
 
     # ------------------------------------------------------------------
@@ -240,6 +281,9 @@ class ToolOptionsBar(QWidget):
         if tool_name == "node":
             self._stack.setCurrentIndex(5)
             return
+        if tool_name == "rect_tally":
+            self._stack.setCurrentIndex(6)
+            return
 
         self._stack.setCurrentIndex(1)
         labels = {
@@ -257,3 +301,6 @@ class ToolOptionsBar(QWidget):
 
     def leaf_tally_page(self) -> _LeafTallyPage:
         return self._leaf_tally_page
+
+    def rect_tally_page(self) -> _RectTallyPage:
+        return self._rect_tally_page

@@ -13,6 +13,7 @@ from app.tools.pan_tool import PanTool
 from app.tools.trail_tool import TrailTool
 from app.tools.plait_tool import PlaitTool
 from app.tools.leaf_tally_tool import LeafTallyTool
+from app.tools.rect_tally_tool import RectTallyTool
 from app.tools.node_tool import NodeTool
 from app.tools.pair_flow_tool import PairFlowTool
 from app.tools.junction_tool import JunctionTool
@@ -91,6 +92,7 @@ class LaceCanvas(QGraphicsView):
         self._trail_tool = TrailTool(self)
         self._plait_tool = PlaitTool(self)
         self._leaf_tally_tool = LeafTallyTool(self)
+        self._rect_tally_tool = RectTallyTool(self)
         self._pair_flow_tool = PairFlowTool(self)
         self._junction_tool = JunctionTool(self)
         self._current_tool = self._select_tool
@@ -194,6 +196,7 @@ class LaceCanvas(QGraphicsView):
             "trail":      self._trail_tool,
             "plait":      self._plait_tool,
             "leaf_tally": self._leaf_tally_tool,
+            "rect_tally": self._rect_tally_tool,
             "pair_flow":  self._pair_flow_tool,
             "junction":   self._junction_tool,
         }
@@ -212,6 +215,8 @@ class LaceCanvas(QGraphicsView):
             return "plait"
         if self._current_tool is self._leaf_tally_tool:
             return "leaf_tally"
+        if self._current_tool is self._rect_tally_tool:
+            return "rect_tally"
         if self._current_tool is self._pair_flow_tool:
             return "pair_flow"
         if self._current_tool is self._junction_tool:
@@ -389,6 +394,7 @@ class LaceCanvas(QGraphicsView):
         from app.elements.trail import Trail, TrailItem
         from app.elements.plait import Plait, PlaitItem, Picot
         from app.elements.leaf_tally import LeafTally, LeafTallyItem
+        from app.elements.rect_tally import RectTally, RectTallyItem
 
         self.clear()
         for ed in data.get('elements', []):
@@ -424,6 +430,15 @@ class LaceCanvas(QGraphicsView):
                 element.direction_pin1 = ed.get('direction_pin1', 'entry')
                 element.direction_pin2 = ed.get('direction_pin2', 'exit')
                 item = LeafTallyItem(element)
+            elif etype == 'rect':
+                element = RectTally(
+                    pin1=tuple(ed['pin1']),
+                    pin2=tuple(ed['pin2']),
+                    tally_width=ed['tally_width'],
+                )
+                element.direction_pin1 = ed.get('direction_pin1', 'entry')
+                element.direction_pin2 = ed.get('direction_pin2', 'exit')
+                item = RectTallyItem(element)
             else:
                 continue
             self._scene.addItem(item)
@@ -452,6 +467,9 @@ class LaceCanvas(QGraphicsView):
 
     def leaf_tally_tool(self):
         return self._leaf_tally_tool
+
+    def rect_tally_tool(self):
+        return self._rect_tally_tool
 
     def pair_flow_tool(self):
         return self._pair_flow_tool
@@ -1159,6 +1177,8 @@ class LaceCanvas(QGraphicsView):
             self.set_tool_by_name("plait")
         elif key == Qt.Key.Key_L and not event.isAutoRepeat():
             self.set_tool_by_name("leaf_tally")
+        elif key == Qt.Key.Key_R and not event.isAutoRepeat():
+            self.set_tool_by_name("rect_tally")
         elif key == Qt.Key.Key_S and not event.isAutoRepeat():
             self.set_tool_by_name("select")
         elif key == Qt.Key.Key_N and not event.isAutoRepeat():
