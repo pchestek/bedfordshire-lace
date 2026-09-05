@@ -103,6 +103,9 @@ class LaceCanvas(QGraphicsView):
         # Derived: crossings auto-computed from trail centerline intersections.
         # Each entry: (Crossing, CrossingItem).  Never saved, never in undo stack.
         self._crossings = []
+        # Derived: windmills auto-computed from crossing plait bodies (Arc 4).
+        # Each entry: (Windmill, WindmillItem).  Never saved, never in undo stack.
+        self._windmills = []
 
         # Thread layer (Phase B): derived, not saved, toggled with W.
         self._thread_layer = ThreadLayerItem()
@@ -245,6 +248,7 @@ class LaceCanvas(QGraphicsView):
         """
         pins = [pos for _, item in self._elements for pos in item.pin_positions()]
         pins.extend(pos for _, item in self._crossings for pos in item.pin_positions())
+        pins.extend(pos for _, item in self._windmills for pos in item.pin_positions())
         return pins
 
     def trail_endpoints(self):
@@ -271,6 +275,9 @@ class LaceCanvas(QGraphicsView):
         for _, item in self._crossings:
             self._scene.removeItem(item)
         self._crossings.clear()
+        for _, item in self._windmills:
+            self._scene.removeItem(item)
+        self._windmills.clear()
         self._thread_layer.set_paths([])
         self._warning_layer.set_warnings([])
         self._junction_markers.clear()
@@ -452,6 +459,7 @@ class LaceCanvas(QGraphicsView):
         self.recompute_connector_widths()
         self.recompute_merge_geometry()
         self.recompute_crossings()
+        self.recompute_windmills()
         self.recompute_threads()
         self.recompute_warnings()
         self.recompute_pair_labels()
@@ -817,6 +825,7 @@ class LaceCanvas(QGraphicsView):
         self.recompute_connector_widths()
         self.recompute_merge_geometry()
         self.recompute_crossings()
+        self.recompute_windmills()
         self.recompute_threads()
         self.recompute_warnings()
         self.recompute_pair_labels()
@@ -914,6 +923,30 @@ class LaceCanvas(QGraphicsView):
 
         self._apply_pin_suppression(trails)
         self._reroute_workers_through_crossings(trails)
+
+    def recompute_windmills(self):
+        """Rebuild windmill centre pins from crossing plait bodies (Arc 4).
+
+        A windmill is where plaits cross (Underwood Fig 1d) — the pricking marks
+        it with one centre pin, its kind (windmill / six-pair) derived from how
+        many plaits meet.  Auto-detected from geometry like trail crossings;
+        derived state — not saved, not in the undo stack.  Rebuilt wholesale each
+        cycle (windmills are few and cheap).
+        """
+        from app.elements.plait import Plait
+        from app.elements.windmill import Windmill, WindmillItem
+        from app.geometry.plait_crossings import find_plait_crossings
+
+        for _, item in self._windmills:
+            self._scene.removeItem(item)
+        self._windmills = []
+
+        plaits = [e for e, _ in self._elements if isinstance(e, Plait)]
+        for node in find_plait_crossings(plaits):
+            wm = Windmill(node['P'], node['n_plaits'])
+            item = WindmillItem(wm)
+            self._scene.addItem(item)
+            self._windmills.append((wm, item))
 
     def _reroute_workers_through_crossings(self, trails):
         """Route each crossing trail's worker through the crossing's 4 pins
