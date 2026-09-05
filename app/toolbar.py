@@ -15,7 +15,7 @@ TOOL_DEFINITIONS = [
     None,
     ("leaf_tally",   "L",  "Leaf\nTally",   True),
     ("rect_tally",   "R",  "Rect\nTally",   True),
-    ("bud",          "B",  "Bud",           False),
+    ("bud",          "B",  "Bud",           True),
     ("cloth_figure", "C",  "Cloth\nFigure", False),
     None,
     ("pair_flow",    "F",  "Pair\nFlow",    True),

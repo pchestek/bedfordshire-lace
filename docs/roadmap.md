@@ -113,7 +113,7 @@ bobbins travel through the pattern.
 The rest of the Bedfordshire vocabulary.
 
 - **Stage 16** Circle trail · **17** Rect tally ✅ (confirmed in-app 2026-09-05)
-  · **18** Bud · **19** Cloth figure.
+  · **18** Bud ✅ (2026-09-05, pending in-app confirm) · **19** Cloth figure.
 - **Windmill / plait crossing ✅ (confirmed in-app 2026-09-05)** — a
   centre pin auto-rendered where drawn plait bodies cross, kind derived from the
   count (2 plaits = windmill, 3 = six-pair). Model 2 (mirrors M3 trail crossings):

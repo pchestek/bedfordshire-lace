@@ -14,6 +14,7 @@ from app.tools.trail_tool import TrailTool
 from app.tools.plait_tool import PlaitTool
 from app.tools.leaf_tally_tool import LeafTallyTool
 from app.tools.rect_tally_tool import RectTallyTool
+from app.tools.bud_tool import BudTool
 from app.tools.node_tool import NodeTool
 from app.tools.pair_flow_tool import PairFlowTool
 from app.tools.junction_tool import JunctionTool
@@ -93,6 +94,7 @@ class LaceCanvas(QGraphicsView):
         self._plait_tool = PlaitTool(self)
         self._leaf_tally_tool = LeafTallyTool(self)
         self._rect_tally_tool = RectTallyTool(self)
+        self._bud_tool = BudTool(self)
         self._pair_flow_tool = PairFlowTool(self)
         self._junction_tool = JunctionTool(self)
         self._current_tool = self._select_tool
@@ -200,6 +202,7 @@ class LaceCanvas(QGraphicsView):
             "plait":      self._plait_tool,
             "leaf_tally": self._leaf_tally_tool,
             "rect_tally": self._rect_tally_tool,
+            "bud":        self._bud_tool,
             "pair_flow":  self._pair_flow_tool,
             "junction":   self._junction_tool,
         }
@@ -220,6 +223,8 @@ class LaceCanvas(QGraphicsView):
             return "leaf_tally"
         if self._current_tool is self._rect_tally_tool:
             return "rect_tally"
+        if self._current_tool is self._bud_tool:
+            return "bud"
         if self._current_tool is self._pair_flow_tool:
             return "pair_flow"
         if self._current_tool is self._junction_tool:
@@ -402,6 +407,7 @@ class LaceCanvas(QGraphicsView):
         from app.elements.plait import Plait, PlaitItem, Picot
         from app.elements.leaf_tally import LeafTally, LeafTallyItem
         from app.elements.rect_tally import RectTally, RectTallyItem
+        from app.elements.bud import Bud, BudItem
 
         self.clear()
         for ed in data.get('elements', []):
@@ -446,6 +452,9 @@ class LaceCanvas(QGraphicsView):
                 element.direction_pin1 = ed.get('direction_pin1', 'entry')
                 element.direction_pin2 = ed.get('direction_pin2', 'exit')
                 item = RectTallyItem(element)
+            elif etype == 'bud':
+                element = Bud(center=tuple(ed['center']))
+                item = BudItem(element)
             else:
                 continue
             self._scene.addItem(item)
@@ -460,6 +469,7 @@ class LaceCanvas(QGraphicsView):
         self.recompute_merge_geometry()
         self.recompute_crossings()
         self.recompute_windmills()
+        self.recompute_buds()
         self.recompute_threads()
         self.recompute_warnings()
         self.recompute_pair_labels()
@@ -478,6 +488,9 @@ class LaceCanvas(QGraphicsView):
 
     def rect_tally_tool(self):
         return self._rect_tally_tool
+
+    def bud_tool(self):
+        return self._bud_tool
 
     def pair_flow_tool(self):
         return self._pair_flow_tool
@@ -826,6 +839,7 @@ class LaceCanvas(QGraphicsView):
         self.recompute_merge_geometry()
         self.recompute_crossings()
         self.recompute_windmills()
+        self.recompute_buds()
         self.recompute_threads()
         self.recompute_warnings()
         self.recompute_pair_labels()
@@ -947,6 +961,43 @@ class LaceCanvas(QGraphicsView):
             item = WindmillItem(wm)
             self._scene.addItem(item)
             self._windmills.append((wm, item))
+
+    def recompute_buds(self):
+        """Derive each bud's ring from the plaits that feed into it (Arc 4).
+
+        A bud is a placed centre; plaits snap to it.  The ring of pins scales
+        with how many plaits attach — one pin per plait, sitting on the ring in
+        that plait's bearing (Underwood: the 3-in/3-out "spider" is the minimal
+        bud, larger buds take more).  Derived state — the centre is saved, the
+        radius / ring pins are rebuilt here each cycle.
+        """
+        import math
+        from app.elements.bud import Bud
+        from app.elements.plait import Plait
+
+        snap = PIN_SPACING_MM     # a plait end this close to the centre feeds the bud
+        buds = [(e, it) for e, it in self._elements if isinstance(e, Bud)]
+        plaits = [e for e, _ in self._elements if isinstance(e, Plait)]
+        for bud, item in buds:
+            cx, cy = bud.center
+            bearings = []
+            for p in plaits:
+                for here, far in ((p.start, p.end), (p.end, p.start)):
+                    if math.hypot(here[0] - cx, here[1] - cy) < snap:
+                        ang = math.atan2(far[1] - cy, far[0] - cx)
+                        bearings.append(ang)
+            n = len(bearings)
+            bud.n_plaits = n
+            if n == 0:
+                bud.radius = 0.0
+                bud.ring_pins = []
+            else:
+                # Ring big enough to space the pins ~one pin-spacing apart, with a
+                # sensible floor — grows with the plait count.
+                bud.radius = max(2.4, n * PIN_SPACING_MM / (2 * math.pi))
+                bud.ring_pins = [(cx + bud.radius * math.cos(a),
+                                  cy + bud.radius * math.sin(a)) for a in bearings]
+            item.update_data(bud)
 
     def _reroute_workers_through_crossings(self, trails):
         """Route each crossing trail's worker through the crossing's 4 pins
@@ -1212,6 +1263,8 @@ class LaceCanvas(QGraphicsView):
             self.set_tool_by_name("leaf_tally")
         elif key == Qt.Key.Key_R and not event.isAutoRepeat():
             self.set_tool_by_name("rect_tally")
+        elif key == Qt.Key.Key_B and not event.isAutoRepeat():
+            self.set_tool_by_name("bud")
         elif key == Qt.Key.Key_S and not event.isAutoRepeat():
             self.set_tool_by_name("select")
         elif key == Qt.Key.Key_N and not event.isAutoRepeat():
