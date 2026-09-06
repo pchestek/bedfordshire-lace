@@ -175,16 +175,29 @@ Making it a real working tool.
 - **Stage 20** — grouping & alignment.
 - **Stage 21** — polish (properties panel, edit tally width after drawing, etc.).
 
-### Thread tracing on the pricking (goal, noted 2026-09-05)
+### Print output — working diagram + pricking (goal, noted 2026-09-05/06)
 
 **Core goal: every thread/pair is traced so the lacemaker has no guesswork** —
-and that must reach the *printed pricking*, not just the on-screen view.
-- **Print pair counts for trails.** The on-screen pair-count labels
-  (`trail_pair_count_item` / `recompute_pair_labels`) are currently print-
-  suppressed; make trail pair counts appear in print/PDF/SVG output.
-- **Cloth figures need pair-flow too** — they currently render pins only (pair
-  routing deferred). Decide how a cloth figure's pairs are traced and shown/
-  printed. Ties into the thread layer and Stage 14.
+and that must reach the printed output, not just the on-screen view.
+
+**Two printable artifacts wanted:**
+1. **Working diagram (reference)** — the full design with ALL information for
+   reference while working: outlines, pins, ▶ direction markers, pair counts
+   (trail start + running), traced thread colours, veins, junction/windmill/bud
+   labels. The rich view, printed.
+2. **Pricking (stripped)** — just the pinholes to pin to the pillow, no extra
+   markings.
+
+Implication: the single output mode (`render_state.output_rendering`) becomes
+two export modes — "Working diagram" vs "Pricking" — for Print / PDF / SVG.
+
+Supporting pieces:
+- **Print pair counts for trails.** The on-screen labels (`trail_pair_count_item`
+  / `recompute_pair_labels`) are print-suppressed today; show them in the working
+  diagram output.
+- **Cloth figures need pair-flow too** — they render pins only (pair routing
+  deferred). Decide how a cloth figure's pairs are traced and shown/printed.
+  Ties into the thread layer and Stage 14.
 
 ---
 
