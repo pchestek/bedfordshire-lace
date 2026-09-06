@@ -117,7 +117,12 @@ The rest of the Bedfordshire vocabulary.
   **17** Rect tally ✅ (confirmed in-app 2026-09-05)
   · **18** Bud ✅ (confirmed in-app 2026-09-05; capture + ring-scaling + balance
   flag; half-stitch texture deferred) · **19** Cloth figure ✅ (2026-09-05,
-  pending in-app confirm; arbitrary outline + fill + boundary pins + veins).
+  outline+node-editing confirmed in-app; arbitrary outline + fill + boundary
+  pins + **pinned/twist veins** — pinned prints a row of pinholes, twist is an
+  on-screen guide. Deferred: row-based pin layout, clothwork texture, pair-flow).
+
+**Arc 4 (element types) — all five built:** rect tally · windmill · bud · circle
+trail · cloth figure. Cloth-figure veins pending final in-app confirm.
 - **Windmill / plait crossing ✅ (confirmed in-app 2026-09-05)** — a
   centre pin auto-rendered where drawn plait bodies cross, kind derived from the
   count (2 plaits = windmill, 3 = six-pair). Model 2 (mirrors M3 trail crossings):
