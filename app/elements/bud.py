@@ -21,6 +21,10 @@ from app.constants import TRAIL_LINE_WIDTH_MM, PINHOLE_RADIUS_MM, SELECTION_COLO
 from app import render_state
 from app.text_path import fill_text_at
 
+# A plait whose body passes within this distance of a bud centre feeds that bud
+# (and a plait crossing within it belongs to the bud, not a separate windmill).
+BUD_CAPTURE_MM = 6.0
+
 
 class Bud(LaceElement):
     """Data model for a bud.  `center` is placed/saved; `radius`, `ring_pins`,

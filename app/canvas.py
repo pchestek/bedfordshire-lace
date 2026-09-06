@@ -955,45 +955,66 @@ class LaceCanvas(QGraphicsView):
             self._scene.removeItem(item)
         self._windmills = []
 
+        from app.elements.bud import Bud, BUD_CAPTURE_MM
+        import math as _math
         plaits = [e for e, _ in self._elements if isinstance(e, Plait)]
+        bud_centers = [e.center for e, _ in self._elements if isinstance(e, Bud)]
         for node in find_plait_crossings(plaits):
+            px, py = node['P']
+            # A crossing that sits on a bud belongs to the bud, not a windmill.
+            if any(_math.hypot(px - bx, py - by) < BUD_CAPTURE_MM
+                   for bx, by in bud_centers):
+                continue
             wm = Windmill(node['P'], node['n_plaits'])
             item = WindmillItem(wm)
             self._scene.addItem(item)
             self._windmills.append((wm, item))
 
     def recompute_buds(self):
-        """Derive each bud's ring from the plaits that feed into it (Arc 4).
+        """Derive each bud's ring from the plaits it captures (Arc 4).
 
-        A bud is a placed centre; plaits snap to it.  The ring of pins scales
-        with how many plaits attach — one pin per plait, sitting on the ring in
-        that plait's bearing (Underwood: the 3-in/3-out "spider" is the minimal
-        bud, larger buds take more).  Derived state — the centre is saved, the
-        radius / ring pins are rebuilt here each cycle.
+        A plait feeds a bud when its BODY passes within the bud's capture radius
+        of the centre — this catches both plaits drawn *to* the bud and plaits
+        drawn *across* it (the user's flow: draw plaits between figures, drop a
+        bud on the crossing).  Each plait is treated as TERMINATING at the ring
+        (Underwood: plaits stop at the bud, their pairs rewoven): every plait
+        endpoint that lies OUTSIDE the bud contributes one ring pin, on the ring
+        in that endpoint's bearing.  So a plait ending at the bud = 1 spoke; a
+        plait passing through = 2 spokes (in one side, out the other — balanced).
+
+        The ring scales with the number of spokes.  Derived state — the centre is
+        saved; radius / ring pins rebuilt each cycle.
         """
         import math
-        from app.elements.bud import Bud
+        from app.elements.bud import Bud, BUD_CAPTURE_MM
         from app.elements.plait import Plait
 
-        snap = PIN_SPACING_MM     # a plait end this close to the centre feeds the bud
+        def pt_seg_dist(px, py, ax, ay, bx, by):
+            dx, dy = bx - ax, by - ay
+            L2 = dx * dx + dy * dy
+            if L2 < 1e-12:
+                return math.hypot(px - ax, py - ay)
+            t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2))
+            return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
         buds = [(e, it) for e, it in self._elements if isinstance(e, Bud)]
         plaits = [e for e, _ in self._elements if isinstance(e, Plait)]
         for bud, item in buds:
             cx, cy = bud.center
             bearings = []
             for p in plaits:
-                for here, far in ((p.start, p.end), (p.end, p.start)):
-                    if math.hypot(here[0] - cx, here[1] - cy) < snap:
-                        ang = math.atan2(far[1] - cy, far[0] - cx)
-                        bearings.append(ang)
+                if pt_seg_dist(cx, cy, p.start[0], p.start[1],
+                               p.end[0], p.end[1]) >= BUD_CAPTURE_MM:
+                    continue                       # not this bud's plait
+                for ex, ey in (p.start, p.end):
+                    if math.hypot(ex - cx, ey - cy) >= BUD_CAPTURE_MM:
+                        bearings.append(math.atan2(ey - cy, ex - cx))  # outward spoke
             n = len(bearings)
             bud.n_plaits = n
             if n == 0:
                 bud.radius = 0.0
                 bud.ring_pins = []
             else:
-                # Ring big enough to space the pins ~one pin-spacing apart, with a
-                # sensible floor — grows with the plait count.
                 bud.radius = max(2.4, n * PIN_SPACING_MM / (2 * math.pi))
                 bud.ring_pins = [(cx + bud.radius * math.cos(a),
                                   cy + bud.radius * math.sin(a)) for a in bearings]
