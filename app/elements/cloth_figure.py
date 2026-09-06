@@ -11,7 +11,7 @@ Derived (rebuilt in compute_geometry): the dense outline and the boundary pins.
 import math
 
 from PySide6.QtCore import QRectF, QPointF, Qt
-from PySide6.QtGui import QPen, QBrush, QColor, QPainterPath
+from PySide6.QtGui import QPen, QBrush, QColor, QPainterPath, QPainterPathStroker
 from PySide6.QtWidgets import QGraphicsItem
 
 from app.elements.base_element import LaceElement, _rot
@@ -178,6 +178,27 @@ class ClothFigureItem(QGraphicsItem):
 
     def boundingRect(self) -> QRectF:
         return self._bounding_rect
+
+    def shape(self):
+        """Hit area = stroked outline + veins + pin dots (NOT the filled
+        interior), so the interior is click-through — a giant filled hit target
+        otherwise shadows other tools and elements."""
+        stroker = QPainterPathStroker()
+        stroker.setWidth(TRAIL_LINE_WIDTH_MM + 2.0)
+        hit = QPainterPath()
+        if not self._path.isEmpty():
+            hit.addPath(stroker.createStroke(self._path))
+        for v in self._fig.veins:
+            if len(v) >= 2:
+                vp = QPainterPath()
+                vp.moveTo(v[0][0], v[0][1])
+                for x, y in v[1:]:
+                    vp.lineTo(x, y)
+                hit.addPath(stroker.createStroke(vp))
+        r = PINHOLE_RADIUS_MM + 0.8
+        for x, y in self._fig.pins:
+            hit.addEllipse(QPointF(x, y), r, r)
+        return hit
 
     def paint(self, painter, option, widget=None):
         from app import render_state

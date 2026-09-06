@@ -119,7 +119,7 @@ class NodeTool(BaseTool):
                 before = self._capture_all_states()
                 handle._trail.cusps[handle._wp_idx] = not handle._trail.cusps[handle._wp_idx]
                 handle.sync_cusp()
-                self._recompute_trail(handle._trail_item)
+                self._recompute_item(handle._trail_item)
                 self._push_changes_since(before, "Toggle cusp")
             else:
                 # Begin drag — snapshot everything before any movement
@@ -151,7 +151,7 @@ class NodeTool(BaseTool):
         new_x, new_y = ox + dx, oy + dy
         h = self._drag_handle
         h._trail.waypoints[h._wp_idx] = (new_x, new_y)
-        self._recompute_trail(h._trail_item)
+        self._recompute_item(h._trail_item)
         h.setPos(new_x, new_y)
 
     def mouse_release(self, scene_pos, event):
@@ -179,30 +179,39 @@ class NodeTool(BaseTool):
     # ------------------------------------------------------------------
 
     def _build_handles(self):
+        from app.elements.cloth_figure import ClothFigure
         for trail, trail_item in self._canvas.trails():
             for i in range(len(trail.waypoints)):
                 h = NodeHandle(trail, trail_item, i)
                 self._canvas.scene().addItem(h)
                 self._handles.append(h)
+        # Cloth figures share the waypoints/cusps interface, so the same handle
+        # drives them (drag to reshape, Shift+click to toggle cusp).
+        for elem, item in self._canvas._elements:
+            if isinstance(elem, ClothFigure):
+                for i in range(len(elem.waypoints)):
+                    h = NodeHandle(elem, item, i)
+                    self._canvas.scene().addItem(h)
+                    self._handles.append(h)
 
     def _remove_handles(self):
         for h in self._handles:
             self._canvas.scene().removeItem(h)
         self._handles.clear()
 
-    def _rebuild_handles_for(self, trail_item):
-        """Remove and recreate all handles for one trail (after insert/delete)."""
+    def _rebuild_handles_for(self, item):
+        """Remove and recreate all handles for one element (after insert/delete)."""
         remaining = []
         for h in self._handles:
-            if h._trail_item is trail_item:
+            if h._trail_item is item:
                 self._canvas.scene().removeItem(h)
             else:
                 remaining.append(h)
         self._handles = remaining
 
-        trail = trail_item._trail
-        for i in range(len(trail.waypoints)):
-            h = NodeHandle(trail, trail_item, i)
+        elem = item.element
+        for i in range(len(elem.waypoints)):
+            h = NodeHandle(elem, item, i)
             self._canvas.scene().addItem(h)
             self._handles.append(h)
 
@@ -307,6 +316,18 @@ class NodeTool(BaseTool):
                     item._build()
                     item.update()
 
+    def _recompute_item(self, item):
+        """Rebuild geometry after a waypoint move — trails keep their special
+        pin/worker recompute; other waypoint elements (cloth figures) just
+        recompute their own geometry."""
+        from app.elements.trail import TrailItem
+        if isinstance(item, TrailItem):
+            self._recompute_trail(item)
+        else:
+            elem = item.element
+            elem.compute_geometry()
+            item.update_data(elem)
+
     def _insert_waypoint(self, trail_item, cx, cy):
         """Insert a new smooth waypoint at (cx, cy) on the nearest bezier segment."""
         from app.geometry.bezier import waypoints_to_bezier, bezier_point
@@ -331,24 +352,27 @@ class NodeTool(BaseTool):
         self._rebuild_handles_for(trail_item)
 
     def _delete_selected(self):
-        """Delete selected waypoints; at least 2 must remain per trail."""
+        """Delete selected waypoints (min 2 for a trail, 3 for a closed cloth
+        figure outline)."""
+        from app.elements.cloth_figure import ClothFigureItem
         selected = [h for h in self._handles if h.isSelected()]
         if not selected:
             return
 
-        by_trail: dict = {}
+        by_item: dict = {}
         for h in selected:
-            by_trail.setdefault(h._trail_item, []).append(h._wp_idx)
+            by_item.setdefault(h._trail_item, []).append(h._wp_idx)
 
-        for trail_item, indices in by_trail.items():
-            trail = trail_item._trail
+        for item, indices in by_item.items():
+            elem = item.element
+            minpts = 3 if isinstance(item, ClothFigureItem) else 2
             for idx in sorted(indices, reverse=True):
-                if len(trail.waypoints) <= 2:
+                if len(elem.waypoints) <= minpts:
                     break
-                trail.waypoints.pop(idx)
-                trail.cusps.pop(idx)
-            self._recompute_trail(trail_item)
-            self._rebuild_handles_for(trail_item)
+                elem.waypoints.pop(idx)
+                elem.cusps.pop(idx)
+            self._recompute_item(item)
+            self._rebuild_handles_for(item)
 
     def _capture_all_states(self):
         from app.undo_commands import capture_state
