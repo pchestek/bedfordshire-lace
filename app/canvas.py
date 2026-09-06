@@ -470,7 +470,7 @@ class LaceCanvas(QGraphicsView):
                 element = ClothFigure(
                     waypoints=[tuple(p) for p in ed['waypoints']],
                     cusps=list(ed.get('cusps', [])),
-                    veins=[[tuple(p) for p in v] for v in ed.get('veins', [])],
+                    veins=ed.get('veins', []),   # dicts or legacy lists; normalised inside
                 )
                 item = ClothFigureItem(element)
             else:

@@ -57,21 +57,67 @@ def _perimeter_pins(dense):
     return pins
 
 
+def _line_pins(polyline):
+    """Pins along an OPEN polyline at pin-spacing (endpoints included)."""
+    if len(polyline) < 2:
+        return []
+    arcs = [0.0]
+    for i in range(1, len(polyline)):
+        arcs.append(arcs[-1] + math.hypot(polyline[i][0] - polyline[i-1][0],
+                                          polyline[i][1] - polyline[i-1][1]))
+    total = arcs[-1]
+    if total < 1e-6:
+        return [tuple(polyline[0])]
+    n = max(1, int(round(total / PIN_SPACING_MM)))
+    step = total / n
+    pins, j = [], 0
+    for k in range(n + 1):                       # inclusive of the far endpoint
+        target = k * step
+        while j < len(arcs) - 2 and arcs[j + 1] < target:
+            j += 1
+        seg = (arcs[j + 1] - arcs[j]) or 1.0
+        t = (target - arcs[j]) / seg
+        pins.append((polyline[j][0] + t * (polyline[j+1][0] - polyline[j][0]),
+                     polyline[j][1] + t * (polyline[j+1][1] - polyline[j][1])))
+    return pins
+
+
+def _norm_veins(veins):
+    """Normalise veins to [{'points': [(x,y),…], 'kind': 'twist'|'pinned'}].
+
+    A bare list of points (legacy / from the tool) defaults to 'pinned'."""
+    out = []
+    for v in (veins or []):
+        if isinstance(v, dict):
+            pts = [tuple(p) for p in v.get('points', [])]
+            kind = v.get('kind', 'pinned')
+        else:
+            pts = [tuple(p) for p in v]
+            kind = 'pinned'
+        out.append({'points': pts, 'kind': 'twist' if kind == 'twist' else 'pinned'})
+    return out
+
+
 class ClothFigure(LaceElement):
     def __init__(self, waypoints, cusps=None, veins=None):
         super().__init__()
         self.element_type = 'cloth_figure'
         self.waypoints = [tuple(p) for p in waypoints]
         self.cusps = list(cusps) if cusps is not None else [False] * len(waypoints)
-        self.veins = [[tuple(p) for p in v] for v in (veins or [])]
+        self.veins = _norm_veins(veins)
         # Derived
         self.outline = []
-        self.pins = []
+        self.pins = []          # boundary pins (print)
+        self.vein_pins = []     # pinned-vein pinholes (print)
         self.compute_geometry()
 
     def compute_geometry(self):
         self.outline = _dense_outline(self.waypoints, self.cusps)
         self.pins = _perimeter_pins(self.outline)
+        self.vein_pins = []
+        for v in self.veins:
+            if v['kind'] == 'pinned':
+                self.vein_pins.extend(_line_pins(v['points']))
 
     def contains_point(self, x, y):
         """Even-odd ray cast against the dense outline."""
@@ -115,26 +161,28 @@ class ClothFigureItem(QGraphicsItem):
             'type': 'cloth_figure',
             'waypoints': [tuple(p) for p in f.waypoints],
             'cusps': list(f.cusps),
-            'veins': [[tuple(p) for p in v] for v in f.veins],
+            'veins': [{'points': [tuple(p) for p in v['points']],
+                       'kind': v['kind']} for v in f.veins],
         }
 
     def set_state(self, state):
         f = self._fig
         f.waypoints = [tuple(p) for p in state['waypoints']]
         f.cusps = list(state['cusps'])
-        f.veins = [[tuple(p) for p in v] for v in state.get('veins', [])]
+        f.veins = _norm_veins(state.get('veins', []))
         f.compute_geometry()
         self.prepareGeometryChange()
         self._build()
         self.update()
 
     def pin_positions(self):
-        return list(self._fig.pins)
+        return list(self._fig.pins) + list(self._fig.vein_pins)
 
     def apply_rotation(self, cx, cy, c, s, orig):
         f = self._fig
         f.waypoints = [_rot(cx, cy, c, s, *p) for p in orig['waypoints']]
-        f.veins = [[_rot(cx, cy, c, s, *p) for p in v] for v in orig['veins']]
+        f.veins = [{'points': [_rot(cx, cy, c, s, *p) for p in v['points']],
+                    'kind': v['kind']} for v in orig['veins']]
         f.compute_geometry()
         self.prepareGeometryChange(); self._build(); self.update()
 
@@ -142,7 +190,8 @@ class ClothFigureItem(QGraphicsItem):
         f = self._fig
         f.waypoints = [(fx + (p[0]-fx)*sx, fy + (p[1]-fy)*sy)
                        for p in orig['waypoints']]
-        f.veins = [[(fx + (p[0]-fx)*sx, fy + (p[1]-fy)*sy) for p in v]
+        f.veins = [{'points': [(fx + (p[0]-fx)*sx, fy + (p[1]-fy)*sy)
+                                for p in v['points']], 'kind': v['kind']}
                    for v in orig['veins']]
         f.compute_geometry()
         self.prepareGeometryChange(); self._build(); self.update()
@@ -153,7 +202,8 @@ class ClothFigureItem(QGraphicsItem):
             return
         f = self._fig
         f.waypoints = [(x+dx, y+dy) for x, y in f.waypoints]
-        f.veins = [[(x+dx, y+dy) for x, y in v] for v in f.veins]
+        f.veins = [{'points': [(x+dx, y+dy) for x, y in v['points']],
+                    'kind': v['kind']} for v in f.veins]
         f.compute_geometry()
         self.prepareGeometryChange(); self._build(); self.setPos(0.0, 0.0); self.update()
 
@@ -167,7 +217,8 @@ class ClothFigureItem(QGraphicsItem):
             for x, y in o[1:]:
                 self._path.lineTo(x, y)
             self._path.closeSubpath()
-        pts = list(self._fig.outline) + [p for v in self._fig.veins for p in v]
+        pts = list(self._fig.outline) + \
+            [p for v in self._fig.veins for p in v['points']]
         if pts:
             xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
             m = PINHOLE_RADIUS_MM + TRAIL_LINE_WIDTH_MM + 1.0
@@ -189,14 +240,15 @@ class ClothFigureItem(QGraphicsItem):
         if not self._path.isEmpty():
             hit.addPath(stroker.createStroke(self._path))
         for v in self._fig.veins:
-            if len(v) >= 2:
+            pts = v['points']
+            if len(pts) >= 2:
                 vp = QPainterPath()
-                vp.moveTo(v[0][0], v[0][1])
-                for x, y in v[1:]:
+                vp.moveTo(pts[0][0], pts[0][1])
+                for x, y in pts[1:]:
                     vp.lineTo(x, y)
                 hit.addPath(stroker.createStroke(vp))
         r = PINHOLE_RADIUS_MM + 0.8
-        for x, y in self._fig.pins:
+        for x, y in list(self._fig.pins) + list(self._fig.vein_pins):
             hit.addEllipse(QPointF(x, y), r, r)
         return hit
 
@@ -219,22 +271,29 @@ class ClothFigureItem(QGraphicsItem):
         if not self._path.isEmpty():
             painter.drawPath(self._path)
 
-        # Veins.
-        vpen = QPen(color)
-        vpen.setWidthF(TRAIL_LINE_WIDTH_MM)
-        vpen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(vpen)
-        for v in self._fig.veins:
-            if len(v) >= 2:
+        # Vein LINES are on-screen guides only (a pricking is holes, not lines).
+        # A pinned vein additionally prints a row of pinholes (below); a twist
+        # vein is a texture with no pins.  Draw pinned solid, twist dashed.
+        if not render_state.output_rendering:
+            for v in self._fig.veins:
+                pts = v['points']
+                if len(pts) < 2:
+                    continue
+                vpen = QPen(color)
+                vpen.setWidthF(TRAIL_LINE_WIDTH_MM)
+                vpen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                if v['kind'] == 'twist':
+                    vpen.setStyle(Qt.PenStyle.DashLine)
+                painter.setPen(vpen)
                 path = QPainterPath()
-                path.moveTo(v[0][0], v[0][1])
-                for x, y in v[1:]:
+                path.moveTo(pts[0][0], pts[0][1])
+                for x, y in pts[1:]:
                     path.lineTo(x, y)
                 painter.drawPath(path)
 
-        # Boundary pins.
+        # Boundary pins + pinned-vein pins — real pricking holes (print).
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(color))
         r = PINHOLE_RADIUS_MM
-        for x, y in self._fig.pins:
+        for x, y in list(self._fig.pins) + list(self._fig.vein_pins):
             painter.drawEllipse(QPointF(x, y), r, r)

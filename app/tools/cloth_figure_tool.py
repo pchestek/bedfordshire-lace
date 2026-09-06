@@ -33,6 +33,10 @@ class ClothFigureTool(BaseTool):
         self._preview = None
         self._close_ring = None      # highlight on the first point when closeable
         self._cursor = None
+        self._vein_kind = 'pinned'   # 'pinned' (prints holes) or 'twist' (guide)
+
+    def set_vein_kind(self, kind: str):
+        self._vein_kind = 'twist' if kind == 'twist' else 'pinned'
 
     # ── lifecycle ──────────────────────────────────────────────────────────
 
@@ -111,7 +115,8 @@ class ClothFigureTool(BaseTool):
     def _finish_vein(self):
         from app.undo_commands import capture_state, EditElementsCommand
         before = capture_state(self._vein_item)
-        self._vein_fig.veins.append(list(self._vein_pts))
+        self._vein_fig.veins.append(
+            {'points': list(self._vein_pts), 'kind': self._vein_kind})
         self._vein_fig.compute_geometry()
         self._vein_item.update_data(self._vein_fig)
         after = capture_state(self._vein_item)

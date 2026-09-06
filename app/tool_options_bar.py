@@ -1,6 +1,6 @@
 from PySide6.QtWidgets import (
     QWidget, QHBoxLayout, QLabel, QSpinBox, QDoubleSpinBox, QStackedWidget,
-    QPushButton,
+    QPushButton, QComboBox,
 )
 from PySide6.QtCore import Qt, Signal
 
@@ -215,6 +215,42 @@ class _RectTallyPage(QWidget):
         return self._spin.value()
 
 
+class _ClothFigurePage(QWidget):
+    """Options bar content for the Cloth Figure tool."""
+
+    vein_kind_changed = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 0, 8, 0)
+        layout.setSpacing(6)
+
+        layout.addWidget(QLabel(
+            "Cloth Figure — click: outline point  |  Shift+click: sharp corner  |  "
+            "close ring: finish  |  then click inside to add a vein"))
+
+        lbl = QLabel("Vein:")
+        lbl.setStyleSheet("color: #606060; font-size: 9pt;")
+        layout.addWidget(lbl)
+
+        self._combo = QComboBox()
+        self._combo.addItem("Pinned (holes)", "pinned")
+        self._combo.addItem("Twist (guide)", "twist")
+        self._combo.setToolTip(
+            "Pinned = a printed row of pinholes; Twist = an on-screen guide, no pins")
+        self._combo.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        layout.addWidget(self._combo)
+
+        layout.addStretch()
+
+        self._combo.currentIndexChanged.connect(
+            lambda _i: self.vein_kind_changed.emit(self._combo.currentData()))
+
+    def vein_kind(self) -> str:
+        return self._combo.currentData()
+
+
 class _PlaitPage(QWidget):
     """Options bar content for the Plait tool."""
 
@@ -298,6 +334,10 @@ class ToolOptionsBar(QWidget):
         self._circle_page = _CirclePage()
         self._stack.addWidget(self._circle_page)     # index 7
 
+        # Index 8 — cloth figure page
+        self._cloth_figure_page = _ClothFigurePage()
+        self._stack.addWidget(self._cloth_figure_page)  # index 8
+
         self._stack.setCurrentIndex(0)
 
     # ------------------------------------------------------------------
@@ -325,12 +365,14 @@ class ToolOptionsBar(QWidget):
         if tool_name == "circle":
             self._stack.setCurrentIndex(7)
             return
+        if tool_name == "cloth_figure":
+            self._stack.setCurrentIndex(8)
+            return
 
         self._stack.setCurrentIndex(1)
         labels = {
             "pan":       "Pan — drag to scroll the canvas  |  H: hold for temporary pan",
             "bud":       "Bud — click to place a bud centre, then run plaits into it (the ring of pins scales with the plait count)",
-            "cloth_figure": "Cloth Figure — click: add outline point  |  Shift+click: sharp corner  |  click first point / double-click: close  |  then click inside to add a vein (double-click to finish)",
             "pair_flow": "Pair Flow — click pin: focus  |  + / =: add pair  |  −: cut pair  |  0 / Del: clear  |  click ▶ marker: flip direction  |  Esc: unfocus",
         }
         self._label.setText(
@@ -350,3 +392,6 @@ class ToolOptionsBar(QWidget):
 
     def circle_page(self) -> _CirclePage:
         return self._circle_page
+
+    def cloth_figure_page(self) -> _ClothFigurePage:
+        return self._cloth_figure_page
