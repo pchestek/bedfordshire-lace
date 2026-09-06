@@ -38,6 +38,8 @@ class Bud(LaceElement):
         self.radius = 0.0
         self.ring_pins = []     # [(x, y), …] one per attached plait
         self.n_plaits = 0
+        self.pairs_in = 0       # pairs flowing INTO the bud (entry spokes × 2)
+        self.pairs_out = 0      # pairs flowing OUT of the bud (exit spokes × 2)
 
     @property
     def kind(self):

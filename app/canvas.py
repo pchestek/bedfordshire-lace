@@ -1002,15 +1002,26 @@ class LaceCanvas(QGraphicsView):
         for bud, item in buds:
             cx, cy = bud.center
             bearings = []
+            pairs_in = pairs_out = 0
             for p in plaits:
                 if pt_seg_dist(cx, cy, p.start[0], p.start[1],
                                p.end[0], p.end[1]) >= BUD_CAPTURE_MM:
                     continue                       # not this bud's plait
-                for ex, ey in (p.start, p.end):
+                for (ex, ey), state in (((p.start), p.direction_start),
+                                        ((p.end), p.direction_end)):
                     if math.hypot(ex - cx, ey - cy) >= BUD_CAPTURE_MM:
                         bearings.append(math.atan2(ey - cy, ex - cx))  # outward spoke
+                        # ▶ at the outward end: 'entry' = pairs enter the plait
+                        # there and flow toward the bud (inflow); 'exit' = pairs
+                        # leave the plait there, i.e. flow out of the bud.
+                        if state == 'entry':
+                            pairs_in += 2
+                        else:
+                            pairs_out += 2
             n = len(bearings)
             bud.n_plaits = n
+            bud.pairs_in = pairs_in
+            bud.pairs_out = pairs_out
             if n == 0:
                 bud.radius = 0.0
                 bud.ring_pins = []

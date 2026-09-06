@@ -186,11 +186,43 @@ def marker_warnings(markers, trails):
     return warnings
 
 
+def bud_warnings(elements):
+    """Flag buds whose pairs don't balance (Arc 4).
+
+    A bud conserves pairs (Underwood): pairs in = pairs out.  Each spoke carries
+    2 pairs, classed in/out by its plait's ▶ direction (set in
+    canvas.recompute_buds).  A through-plait auto-balances (1 in + 1 out); an
+    imbalance means plaits terminating at the bud don't balance.
+    """
+    from app.elements.bud import Bud
+    warnings = []
+    for elem, _ in elements:
+        if isinstance(elem, Bud) and elem.pairs_in != elem.pairs_out:
+            warnings.append({
+                'x': elem.center[0], 'y': elem.center[1],
+                'message': f'Bud unbalanced: {elem.pairs_in} pairs in, '
+                           f'{elem.pairs_out} out',
+            })
+    return warnings
+
+
 def validate_canvas(canvas):
     """Convenience: build junctions for a canvas and return count warnings."""
+    import math
     from app.elements.trail import Trail
+    from app.elements.bud import Bud, BUD_CAPTURE_MM
     elements = list(canvas._elements)
-    warnings = junction_warnings(build_junctions(elements))
+
+    # A bud owns the validation of the plaits that meet it (bud_warnings below),
+    # so drop generic junction warnings that fall inside a bud — otherwise the
+    # clustered plait ends there would double-report.
+    bud_centers = [e.center for e, _ in elements if isinstance(e, Bud)]
+    jw = [w for w in junction_warnings(build_junctions(elements))
+          if not any(math.hypot(w['x'] - bx, w['y'] - by) < BUD_CAPTURE_MM
+                     for bx, by in bud_centers)]
+
     trails = [e for e, _ in elements if isinstance(e, Trail)]
+    warnings = jw
     warnings += marker_warnings(getattr(canvas, '_junction_markers', []), trails)
+    warnings += bud_warnings(elements)
     return warnings
