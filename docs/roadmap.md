@@ -112,8 +112,8 @@ bobbins travel through the pattern.
 
 The rest of the Bedfordshire vocabulary.
 
-- **Stage 16** Circle trail ✅ (2026-09-05, pending in-app confirm; constant
-  width — variable width around the ring still gated by closed-trail fix #2) ·
+- **Stage 16** Circle trail ✅ (confirmed in-app 2026-09-05; constant width —
+  variable width around the ring still gated by closed-trail fix #2) ·
   **17** Rect tally ✅ (confirmed in-app 2026-09-05)
   · **18** Bud ✅ (confirmed in-app 2026-09-05; capture + ring-scaling + balance
   flag; half-stitch texture deferred) · **19** Cloth figure.
