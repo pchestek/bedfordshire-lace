@@ -175,6 +175,17 @@ Making it a real working tool.
 - **Stage 20** — grouping & alignment.
 - **Stage 21** — polish (properties panel, edit tally width after drawing, etc.).
 
+### Thread tracing on the pricking (goal, noted 2026-09-05)
+
+**Core goal: every thread/pair is traced so the lacemaker has no guesswork** —
+and that must reach the *printed pricking*, not just the on-screen view.
+- **Print pair counts for trails.** The on-screen pair-count labels
+  (`trail_pair_count_item` / `recompute_pair_labels`) are currently print-
+  suppressed; make trail pair counts appear in print/PDF/SVG output.
+- **Cloth figures need pair-flow too** — they currently render pins only (pair
+  routing deferred). Decide how a cloth figure's pairs are traced and shown/
+  printed. Ties into the thread layer and Stage 14.
+
 ---
 
 **Where we are now:** arcs 1–2 complete; deep in arc 3 (the thread layer), at
