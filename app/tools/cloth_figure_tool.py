@@ -12,14 +12,14 @@ Esc cancels the current outline/vein.
 import math
 
 from PySide6.QtCore import Qt, QPointF
-from PySide6.QtGui import QPen, QColor, QPainterPath
-from PySide6.QtWidgets import QGraphicsPathItem
+from PySide6.QtGui import QPen, QColor, QPainterPath, QBrush
+from PySide6.QtWidgets import QGraphicsPathItem, QGraphicsEllipseItem
 
 from app.tools.base_tool import BaseTool
 from app.elements.cloth_figure import ClothFigure, ClothFigureItem
 from app.constants import PINHOLE_RADIUS_MM, SELECTION_COLOR
 
-_CLOSE_R = PINHOLE_RADIUS_MM * 3.0     # click within this of the first point to close
+_CLOSE_R = 2.5     # mm — click within this of the first point to close (comfortable target)
 
 
 class ClothFigureTool(BaseTool):
@@ -31,6 +31,7 @@ class ClothFigureTool(BaseTool):
         self._vein_item = None
         self._vein_pts = None
         self._preview = None
+        self._close_ring = None      # highlight on the first point when closeable
         self._cursor = None
 
     # ── lifecycle ──────────────────────────────────────────────────────────
@@ -145,8 +146,33 @@ class ClothFigureTool(BaseTool):
             self._preview.setBrush(Qt.BrushStyle.NoBrush)
             self._canvas.scene().addItem(self._preview)
         self._preview.setPath(path)
+        self._update_close_ring(cx, cy)
+
+    def _update_close_ring(self, cx, cy):
+        """When an outline of ≥3 points is being drawn, ring the first point to
+        show where to click to close; fill it once the cursor is close enough."""
+        if self._pts is None or len(self._pts) < 3:
+            self._remove_close_ring()
+            return
+        fx, fy = self._pts[0]
+        near = math.hypot(cx - fx, cy - fy) < _CLOSE_R
+        if self._close_ring is None:
+            self._close_ring = QGraphicsEllipseItem()
+            pen = QPen(QColor(SELECTION_COLOR))
+            pen.setWidthF(0.4)
+            self._close_ring.setPen(pen)
+            self._canvas.scene().addItem(self._close_ring)
+        self._close_ring.setRect(fx - _CLOSE_R, fy - _CLOSE_R, 2*_CLOSE_R, 2*_CLOSE_R)
+        self._close_ring.setBrush(QBrush(QColor(SELECTION_COLOR))
+                                  if near else Qt.BrushStyle.NoBrush)
+
+    def _remove_close_ring(self):
+        if self._close_ring is not None:
+            self._canvas.scene().removeItem(self._close_ring)
+            self._close_ring = None
 
     def _remove_preview(self):
         if self._preview is not None:
             self._canvas.scene().removeItem(self._preview)
             self._preview = None
+        self._remove_close_ring()

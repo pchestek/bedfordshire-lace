@@ -11,6 +11,15 @@ from app.constants import SELECTION_COLOR
 _HANDLE_HALF = 1.5   # handle half-size in mm; each handle is 3 mm × 3 mm total
 
 
+def _pt_seg_dist(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    if L2 < 1e-12:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
 class NodeHandle(QGraphicsItem):
     """Square (smooth) or diamond (cusp) handle for one trail waypoint."""
 
@@ -131,11 +140,11 @@ class NodeTool(BaseTool):
                 self._drag_start_wp    = handle._trail.waypoints[handle._wp_idx]
             return
 
-        # No handle hit — check for trail body click (insert waypoint)
-        trail_item = self._trail_item_at(scene_pos)
-        if trail_item is not None:
+        # No handle hit — check for trail / cloth-figure body click (insert node)
+        edit_item = self._editable_item_at(scene_pos)
+        if edit_item is not None:
             before = self._capture_all_states()
-            self._insert_waypoint(trail_item, scene_pos.x(), scene_pos.y())
+            self._insert_waypoint(edit_item, scene_pos.x(), scene_pos.y())
             self._push_changes_since(before, "Insert waypoint")
             return
 
@@ -227,8 +236,10 @@ class NodeTool(BaseTool):
                 return item
         return None
 
-    def _trail_item_at(self, scene_pos):
+    def _editable_item_at(self, scene_pos):
         from app.elements.trail import TrailItem
+        from app.elements.cloth_figure import ClothFigure
+        # Trails: their stroked-edge shape() hit-tests reliably.
         items = self._canvas.scene().items(
             scene_pos,
             Qt.ItemSelectionMode.IntersectsItemShape,
@@ -238,7 +249,19 @@ class NodeTool(BaseTool):
         for item in items:
             if isinstance(item, TrailItem):
                 return item
-        return None
+        # Cloth figures: hit-test by distance to the outline polyline (contains()
+        # of a stroked *closed* path is unreliable).
+        x, y = scene_pos.x(), scene_pos.y()
+        best, best_d = None, 2.0                      # mm click tolerance
+        for elem, item in self._canvas._elements:
+            if not isinstance(elem, ClothFigure):
+                continue
+            o = elem.outline
+            for i in range(len(o)):
+                d = _pt_seg_dist(x, y, o[i-1][0], o[i-1][1], o[i][0], o[i][1])
+                if d < best_d:
+                    best_d, best = d, item
+        return best
 
     def _recompute_trail(self, trail_item):
         old_pins = [(p['x'], p['y']) for p in trail_item._trail.pin_positions]
@@ -328,11 +351,15 @@ class NodeTool(BaseTool):
             elem.compute_geometry()
             item.update_data(elem)
 
-    def _insert_waypoint(self, trail_item, cx, cy):
-        """Insert a new smooth waypoint at (cx, cy) on the nearest bezier segment."""
+    def _insert_waypoint(self, item, cx, cy):
+        """Insert a new smooth waypoint at (cx, cy) on the nearest bezier segment.
+
+        Works for trails and cloth figures (a cloth figure outline is always
+        closed)."""
         from app.geometry.bezier import waypoints_to_bezier, bezier_point
-        trail = trail_item._trail
-        segs = waypoints_to_bezier(trail.waypoints, trail.cusps, trail.closed)
+        elem = item.element
+        closed = getattr(elem, 'closed', True)
+        segs = waypoints_to_bezier(elem.waypoints, elem.cusps, closed)
         if not segs:
             return
 
@@ -346,10 +373,10 @@ class NodeTool(BaseTool):
                     best_dist = d
                     best_seg = seg_idx
 
-        trail.waypoints.insert(best_seg + 1, (cx, cy))
-        trail.cusps.insert(best_seg + 1, False)
-        self._recompute_trail(trail_item)
-        self._rebuild_handles_for(trail_item)
+        elem.waypoints.insert(best_seg + 1, (cx, cy))
+        elem.cusps.insert(best_seg + 1, False)
+        self._recompute_item(item)
+        self._rebuild_handles_for(item)
 
     def _delete_selected(self):
         """Delete selected waypoints (min 2 for a trail, 3 for a closed cloth
