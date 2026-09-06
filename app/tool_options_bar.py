@@ -144,6 +144,40 @@ class _LeafTallyPage(QWidget):
         return self._spin.value()
 
 
+class _CirclePage(QWidget):
+    """Options bar content for the Circle Trail tool."""
+
+    pairs_changed = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 0, 8, 0)
+        layout.setSpacing(6)
+
+        layout.addWidget(QLabel(
+            "Circle Trail — click: set centre  |  drag: set radius  |  release: place"))
+
+        lbl = QLabel("Starting pairs:")
+        lbl.setStyleSheet("color: #606060; font-size: 9pt;")
+        layout.addWidget(lbl)
+
+        self._spin = QSpinBox()
+        self._spin.setRange(3, 30)
+        self._spin.setValue(5)
+        self._spin.setFixedWidth(48)
+        self._spin.setToolTip("Number of pairs around the ring")
+        self._spin.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        layout.addWidget(self._spin)
+
+        layout.addStretch()
+
+        self._spin.valueChanged.connect(self.pairs_changed)
+
+    def pairs(self) -> int:
+        return self._spin.value()
+
+
 class _RectTallyPage(QWidget):
     """Options bar content for the Rect Tally tool."""
 
@@ -260,6 +294,10 @@ class ToolOptionsBar(QWidget):
         self._rect_tally_page = _RectTallyPage()
         self._stack.addWidget(self._rect_tally_page) # index 6
 
+        # Index 7 — circle trail page
+        self._circle_page = _CirclePage()
+        self._stack.addWidget(self._circle_page)     # index 7
+
         self._stack.setCurrentIndex(0)
 
     # ------------------------------------------------------------------
@@ -284,6 +322,9 @@ class ToolOptionsBar(QWidget):
         if tool_name == "rect_tally":
             self._stack.setCurrentIndex(6)
             return
+        if tool_name == "circle":
+            self._stack.setCurrentIndex(7)
+            return
 
         self._stack.setCurrentIndex(1)
         labels = {
@@ -305,3 +346,6 @@ class ToolOptionsBar(QWidget):
 
     def rect_tally_page(self) -> _RectTallyPage:
         return self._rect_tally_page
+
+    def circle_page(self) -> _CirclePage:
+        return self._circle_page

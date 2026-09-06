@@ -15,6 +15,7 @@ from app.tools.plait_tool import PlaitTool
 from app.tools.leaf_tally_tool import LeafTallyTool
 from app.tools.rect_tally_tool import RectTallyTool
 from app.tools.bud_tool import BudTool
+from app.tools.circle_tool import CircleTool
 from app.tools.node_tool import NodeTool
 from app.tools.pair_flow_tool import PairFlowTool
 from app.tools.junction_tool import JunctionTool
@@ -95,6 +96,7 @@ class LaceCanvas(QGraphicsView):
         self._leaf_tally_tool = LeafTallyTool(self)
         self._rect_tally_tool = RectTallyTool(self)
         self._bud_tool = BudTool(self)
+        self._circle_tool = CircleTool(self)
         self._pair_flow_tool = PairFlowTool(self)
         self._junction_tool = JunctionTool(self)
         self._current_tool = self._select_tool
@@ -203,6 +205,7 @@ class LaceCanvas(QGraphicsView):
             "leaf_tally": self._leaf_tally_tool,
             "rect_tally": self._rect_tally_tool,
             "bud":        self._bud_tool,
+            "circle":     self._circle_tool,
             "pair_flow":  self._pair_flow_tool,
             "junction":   self._junction_tool,
         }
@@ -225,6 +228,8 @@ class LaceCanvas(QGraphicsView):
             return "rect_tally"
         if self._current_tool is self._bud_tool:
             return "bud"
+        if self._current_tool is self._circle_tool:
+            return "circle"
         if self._current_tool is self._pair_flow_tool:
             return "pair_flow"
         if self._current_tool is self._junction_tool:
@@ -491,6 +496,9 @@ class LaceCanvas(QGraphicsView):
 
     def bud_tool(self):
         return self._bud_tool
+
+    def circle_tool(self):
+        return self._circle_tool
 
     def pair_flow_tool(self):
         return self._pair_flow_tool
@@ -1297,6 +1305,8 @@ class LaceCanvas(QGraphicsView):
             self.set_tool_by_name("rect_tally")
         elif key == Qt.Key.Key_B and not event.isAutoRepeat():
             self.set_tool_by_name("bud")
+        elif key == Qt.Key.Key_O and not event.isAutoRepeat():
+            self.set_tool_by_name("circle")
         elif key == Qt.Key.Key_S and not event.isAutoRepeat():
             self.set_tool_by_name("select")
         elif key == Qt.Key.Key_N and not event.isAutoRepeat():

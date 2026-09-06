@@ -199,6 +199,8 @@ class MainWindow(QMainWindow):
             self._canvas.leaf_tally_tool().set_ratio)
         self._options_bar.rect_tally_page().ratio_changed.connect(
             self._canvas.rect_tally_tool().set_ratio)
+        self._options_bar.circle_page().pairs_changed.connect(
+            self._canvas.circle_tool().set_starting_pairs)
 
         # Join button: enabled when exactly 2 open trails are selected
         self._options_bar.select_page().join_requested.connect(

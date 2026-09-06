@@ -11,6 +11,7 @@ TOOL_DEFINITIONS = [
     ("node",         "N",  "Node",          True),
     None,  # separator
     ("trail",        "T",  "Trail",         True),
+    ("circle",       "O",  "Circle\nTrail", True),
     ("plait",        "P",  "Plait",         True),
     None,
     ("leaf_tally",   "L",  "Leaf\nTally",   True),
