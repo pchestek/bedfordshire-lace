@@ -16,6 +16,7 @@ from app.tools.leaf_tally_tool import LeafTallyTool
 from app.tools.rect_tally_tool import RectTallyTool
 from app.tools.bud_tool import BudTool
 from app.tools.circle_tool import CircleTool
+from app.tools.cloth_figure_tool import ClothFigureTool
 from app.tools.node_tool import NodeTool
 from app.tools.pair_flow_tool import PairFlowTool
 from app.tools.junction_tool import JunctionTool
@@ -97,6 +98,7 @@ class LaceCanvas(QGraphicsView):
         self._rect_tally_tool = RectTallyTool(self)
         self._bud_tool = BudTool(self)
         self._circle_tool = CircleTool(self)
+        self._cloth_figure_tool = ClothFigureTool(self)
         self._pair_flow_tool = PairFlowTool(self)
         self._junction_tool = JunctionTool(self)
         self._current_tool = self._select_tool
@@ -206,6 +208,7 @@ class LaceCanvas(QGraphicsView):
             "rect_tally": self._rect_tally_tool,
             "bud":        self._bud_tool,
             "circle":     self._circle_tool,
+            "cloth_figure": self._cloth_figure_tool,
             "pair_flow":  self._pair_flow_tool,
             "junction":   self._junction_tool,
         }
@@ -230,6 +233,8 @@ class LaceCanvas(QGraphicsView):
             return "bud"
         if self._current_tool is self._circle_tool:
             return "circle"
+        if self._current_tool is self._cloth_figure_tool:
+            return "cloth_figure"
         if self._current_tool is self._pair_flow_tool:
             return "pair_flow"
         if self._current_tool is self._junction_tool:
@@ -413,6 +418,7 @@ class LaceCanvas(QGraphicsView):
         from app.elements.leaf_tally import LeafTally, LeafTallyItem
         from app.elements.rect_tally import RectTally, RectTallyItem
         from app.elements.bud import Bud, BudItem
+        from app.elements.cloth_figure import ClothFigure, ClothFigureItem
 
         self.clear()
         for ed in data.get('elements', []):
@@ -460,6 +466,13 @@ class LaceCanvas(QGraphicsView):
             elif etype == 'bud':
                 element = Bud(center=tuple(ed['center']))
                 item = BudItem(element)
+            elif etype == 'cloth_figure':
+                element = ClothFigure(
+                    waypoints=[tuple(p) for p in ed['waypoints']],
+                    cusps=list(ed.get('cusps', [])),
+                    veins=[[tuple(p) for p in v] for v in ed.get('veins', [])],
+                )
+                item = ClothFigureItem(element)
             else:
                 continue
             self._scene.addItem(item)
@@ -499,6 +512,9 @@ class LaceCanvas(QGraphicsView):
 
     def circle_tool(self):
         return self._circle_tool
+
+    def cloth_figure_tool(self):
+        return self._cloth_figure_tool
 
     def pair_flow_tool(self):
         return self._pair_flow_tool
@@ -1307,6 +1323,8 @@ class LaceCanvas(QGraphicsView):
             self.set_tool_by_name("bud")
         elif key == Qt.Key.Key_O and not event.isAutoRepeat():
             self.set_tool_by_name("circle")
+        elif key == Qt.Key.Key_C and not event.isAutoRepeat():
+            self.set_tool_by_name("cloth_figure")
         elif key == Qt.Key.Key_S and not event.isAutoRepeat():
             self.set_tool_by_name("select")
         elif key == Qt.Key.Key_N and not event.isAutoRepeat():

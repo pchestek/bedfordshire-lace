@@ -116,7 +116,8 @@ The rest of the Bedfordshire vocabulary.
   variable width around the ring still gated by closed-trail fix #2) ·
   **17** Rect tally ✅ (confirmed in-app 2026-09-05)
   · **18** Bud ✅ (confirmed in-app 2026-09-05; capture + ring-scaling + balance
-  flag; half-stitch texture deferred) · **19** Cloth figure.
+  flag; half-stitch texture deferred) · **19** Cloth figure ✅ (2026-09-05,
+  pending in-app confirm; arbitrary outline + fill + boundary pins + veins).
 - **Windmill / plait crossing ✅ (confirmed in-app 2026-09-05)** — a
   centre pin auto-rendered where drawn plait bodies cross, kind derived from the
   count (2 plaits = windmill, 3 = six-pair). Model 2 (mirrors M3 trail crossings):
