@@ -16,8 +16,8 @@ from app.elements.rect_tally import RectTally, RectTallyItem
 from app.constants import SNAP_RADIUS_MM, PINHOLE_RADIUS_MM
 
 _MIN_LENGTH_MM  = 3.0
-_SNAP_R         = PINHOLE_RADIUS_MM * 2.5
-_START_R        = PINHOLE_RADIUS_MM * 3.0
+_SNAP_R         = SNAP_RADIUS_MM
+_START_R        = SNAP_RADIUS_MM * 1.1
 
 
 class RectTallyTool(BaseTool):
@@ -137,11 +137,13 @@ class RectTallyTool(BaseTool):
         scene = self._canvas.scene()
         r = _SNAP_R
         pen = QPen(QColor("#d07020"))
-        pen.setWidthF(0.25)
+        pen.setCosmetic(True)
+        pen.setWidth(2)
         if self._snap_indicator is None:
             self._snap_indicator = QGraphicsEllipseItem(cx - r, cy - r, 2*r, 2*r)
             self._snap_indicator.setPen(pen)
             self._snap_indicator.setBrush(Qt.BrushStyle.NoBrush)
+            self._snap_indicator.setZValue(60)
             scene.addItem(self._snap_indicator)
         else:
             self._snap_indicator.setPen(pen)
@@ -151,11 +153,13 @@ class RectTallyTool(BaseTool):
         scene = self._canvas.scene()
         r = _START_R
         pen = QPen(QColor("#2070d0"))
-        pen.setWidthF(0.3)
+        pen.setCosmetic(True)
+        pen.setWidth(2)
         if self._start_indicator is None:
             self._start_indicator = QGraphicsEllipseItem(cx - r, cy - r, 2*r, 2*r)
             self._start_indicator.setPen(pen)
             self._start_indicator.setBrush(Qt.BrushStyle.NoBrush)
+            self._start_indicator.setZValue(60)
             scene.addItem(self._start_indicator)
         else:
             self._start_indicator.setPen(pen)

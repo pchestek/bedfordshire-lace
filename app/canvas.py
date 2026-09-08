@@ -156,6 +156,11 @@ class LaceCanvas(QGraphicsView):
         # Claim keyboard focus so shortcuts work without clicking first
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
+        # Track the mouse even with no button held, so tools get hover
+        # mouse_move events (snap indicators, etc.) as the cursor moves.
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+
     # ── Setup ─────────────────────────────────────────────────────────────────
 
     def _configure_view(self):
