@@ -10,8 +10,9 @@ from app.elements.leaf_tally import LeafTally, LeafTallyItem
 from app.constants import SNAP_RADIUS_MM, PINHOLE_RADIUS_MM
 
 _MIN_LENGTH_MM  = 3.0
-_SNAP_R         = SNAP_RADIUS_MM          # ring shows the actual snap capture zone
-_START_R        = SNAP_RADIUS_MM * 1.1
+_CAPTURE_MM     = 5.0                     # generous capture distance to a pin
+_SNAP_R         = 1.4                     # small highlight ring on the target pin
+_START_R        = 1.6
 
 
 class LeafTallyTool(BaseTool):
@@ -116,8 +117,8 @@ class LeafTallyTool(BaseTool):
     # ------------------------------------------------------------------
 
     def _nearest_pin(self, cx, cy):
-        """Return (x, y) of nearest pinhole within SNAP_RADIUS_MM, or None."""
-        best_d = SNAP_RADIUS_MM
+        """Return (x, y) of nearest pinhole within the capture distance, else None."""
+        best_d = _CAPTURE_MM
         best   = None
         for px, py in self._canvas.all_pin_positions():
             d = math.hypot(px - cx, py - cy)

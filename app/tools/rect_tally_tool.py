@@ -16,8 +16,9 @@ from app.elements.rect_tally import RectTally, RectTallyItem
 from app.constants import SNAP_RADIUS_MM, PINHOLE_RADIUS_MM
 
 _MIN_LENGTH_MM  = 3.0
-_SNAP_R         = SNAP_RADIUS_MM
-_START_R        = SNAP_RADIUS_MM * 1.1
+_CAPTURE_MM     = 5.0
+_SNAP_R         = 1.4
+_START_R        = 1.6
 
 
 class RectTallyTool(BaseTool):
@@ -108,7 +109,7 @@ class RectTallyTool(BaseTool):
     # ── snap ───────────────────────────────────────────────────────────────
 
     def _nearest_pin(self, cx, cy):
-        best_d = SNAP_RADIUS_MM
+        best_d = _CAPTURE_MM
         best   = None
         for px, py in self._canvas.all_pin_positions():
             d = math.hypot(px - cx, py - cy)
