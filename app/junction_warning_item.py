@@ -14,6 +14,10 @@ from app.text_path import fill_text_centered
 
 _R_MM = 1.8
 _FLASH_R_MM = 4.5             # highlight ring shown when a warning is clicked
+# Draw the badge offset from the junction point (up-right) with a leader line,
+# so it doesn't cover the pins the lacemaker needs to attach to there.
+_OFF_X = 4.5
+_OFF_Y = -4.5
 
 
 class JunctionWarningItem(QGraphicsItem):
@@ -41,6 +45,7 @@ class JunctionWarningItem(QGraphicsItem):
 
     def boundingRect(self) -> QRectF:
         pts = [(w['x'], w['y']) for w in self._warnings]
+        pts += [(w['x'] + _OFF_X, w['y'] + _OFF_Y) for w in self._warnings]
         if self._flash is not None:
             pts.append(self._flash)
         if not pts:
@@ -64,15 +69,27 @@ class JunctionWarningItem(QGraphicsItem):
 
         if not self._warnings:
             return
+
+        # Thin leader from each junction point to its offset badge, so the badge
+        # sits beside the pins (not on top of them) but still points at the spot.
+        leader = QPen(QColor('#7a0014'), 0.25)
+        painter.setPen(leader)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for w in self._warnings:
+            painter.drawLine(QPointF(w['x'], w['y']),
+                             QPointF(w['x'] + _OFF_X, w['y'] + _OFF_Y))
+
         painter.setPen(QPen(QColor('#7a0014'), 0.3))
         painter.setBrush(QBrush(QColor(220, 0, 32, 235)))
         for w in self._warnings:
-            painter.drawEllipse(QPointF(w['x'], w['y']), _R_MM, _R_MM)
+            painter.drawEllipse(QPointF(w['x'] + _OFF_X, w['y'] + _OFF_Y),
+                                _R_MM, _R_MM)
 
         font = QFont()
         font.setPixelSize(3)           # ~3 mm at scene scale
         font.setBold(True)
         for w in self._warnings:
-            r = QRectF(w['x'] - _R_MM, w['y'] - _R_MM, 2 * _R_MM, 2 * _R_MM)
+            bx, by = w['x'] + _OFF_X, w['y'] + _OFF_Y
+            r = QRectF(bx - _R_MM, by - _R_MM, 2 * _R_MM, 2 * _R_MM)
             # Filled outline, not a rasterised glyph — see app/text_path.py.
             fill_text_centered(painter, font, '!', r, QColor('white'))
