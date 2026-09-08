@@ -33,7 +33,8 @@ def _find_trail_join(trail_a, trail_b):
     return best[1], best[2], best[3]
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QGraphicsView, QGraphicsItem
+from PySide6.QtGui import QPen, QColor
+from PySide6.QtWidgets import QGraphicsView, QGraphicsItem, QGraphicsEllipseItem
 
 from app.constants import PIN_SPACING_MM, PIN_SNAP_RADIUS_MM
 from app.undo_commands import capture_state, EditElementsCommand, RemoveElementsCommand, AddElementCommand
@@ -61,6 +62,7 @@ class SelectTool(BaseTool):
         super().__init__(canvas)
         self._pre_drag_states = None  # {item: state} captured before each drag
         self._overlay         = None  # SelectionOverlay instance
+        self._snap_indicator  = None  # ring shown at the pin a drag will snap to
 
     def activate(self):
         self._canvas.setCursor(Qt.CursorShape.ArrowCursor)
@@ -77,6 +79,7 @@ class SelectTool(BaseTool):
 
     def deactivate(self):
         self._sync_moved_items()
+        self._remove_snap_indicator()
         self._remove_handles()
         try:
             self._canvas.scene().selectionChanged.disconnect(self._update_handles)
@@ -129,9 +132,11 @@ class SelectTool(BaseTool):
 
     def mouse_move(self, scene_pos, event):
         QGraphicsView.mouseMoveEvent(self._canvas, event)
+        self._update_drag_snap_feedback()
 
     def mouse_release(self, scene_pos, event):
         QGraphicsView.mouseReleaseEvent(self._canvas, event)
+        self._remove_snap_indicator()
         self._snap_to_pinholes()
         self._sync_moved_items()
 
@@ -403,6 +408,57 @@ class SelectTool(BaseTool):
         if self._overlay is not None:
             self._canvas.scene().removeItem(self._overlay)
             self._overlay = None
+
+    def _best_snap_target(self):
+        """The unselected pin (ux, uy) that a selected element's pin will snap to
+        (nearest pair within PIN_SNAP_RADIUS_MM), else None.  Uses live item
+        pos() so it reflects the current drag."""
+        selected = [i for i in self._canvas.scene().items()
+                    if hasattr(i, 'apply_move') and i.isSelected()]
+        if not selected:
+            return None
+        unselected_pins = [p for item in self._canvas.scene().items()
+                           if hasattr(item, 'pin_positions') and not item.isSelected()
+                           for p in item.pin_positions()]
+        if not unselected_pins:
+            return None
+        best_d, target = PIN_SNAP_RADIUS_MM, None
+        for item in selected:
+            ox, oy = item.pos().x(), item.pos().y()
+            for px, py in item.pin_positions():
+                ax, ay = px + ox, py + oy
+                for ux, uy in unselected_pins:
+                    d = math.hypot(ax - ux, ay - uy)
+                    if d < best_d:
+                        best_d, target = d, (ux, uy)
+        return target
+
+    def _update_drag_snap_feedback(self):
+        """During a drag, ring the pin the selection will snap to on release."""
+        target = self._best_snap_target()
+        if target is None:
+            self._remove_snap_indicator()
+        else:
+            self._show_snap_indicator(*target)
+
+    def _show_snap_indicator(self, x, y):
+        r = 1.6
+        pen = QPen(QColor("#d07020"))
+        pen.setCosmetic(True)
+        pen.setWidth(2)
+        if self._snap_indicator is None:
+            self._snap_indicator = QGraphicsEllipseItem(x - r, y - r, 2*r, 2*r)
+            self._snap_indicator.setPen(pen)
+            self._snap_indicator.setBrush(Qt.BrushStyle.NoBrush)
+            self._snap_indicator.setZValue(60)
+            self._canvas.scene().addItem(self._snap_indicator)
+        else:
+            self._snap_indicator.setRect(x - r, y - r, 2*r, 2*r)
+
+    def _remove_snap_indicator(self):
+        if self._snap_indicator is not None:
+            self._canvas.scene().removeItem(self._snap_indicator)
+            self._snap_indicator = None
 
     def _snap_to_pinholes(self):
         """

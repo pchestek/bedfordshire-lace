@@ -174,6 +174,10 @@ Making it a real working tool.
   follows).
 - **Stage 20** — grouping & alignment.
 - **Stage 21** — polish (properties panel, edit tally width after drawing, etc.).
+- **Interaction gestures/tools (requested 2026-09-07):** pinch-to-zoom;
+  one-finger/trackpad pan (without the H tool); Shift-constrained rotate to
+  absolute 15/30/45° angles; flip horizontally / vertically. (Element move-snap
+  is handled separately.)
 
 ### Print output — working diagram + pricking (goal, noted 2026-09-05/06)
 
