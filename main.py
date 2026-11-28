@@ -6,6 +6,7 @@ from app.main_window import MainWindow
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Bedfordshire Lace Designer")
+    app.setOrganizationName("bedfordshire-lace")
     window = MainWindow()
     window.showMaximized()
     sys.exit(app.exec())

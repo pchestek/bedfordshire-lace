@@ -141,6 +141,31 @@ class ToggleJunctionMarkerCommand(QUndoCommand):
         self._do(not self._add)
 
 
+class SetThreadCommand(QUndoCommand):
+    """Change the pattern's thread (and so its pin spacing / pair width).
+
+    Every element is re-laid-out from its saved state at the new spacing;
+    undo restores the previous thread (None = legacy spacing) the same way.
+    """
+
+    def __init__(self, canvas, old, new):
+        super().__init__("Change thread")
+        self._canvas = canvas
+        self._old = old
+        self._new = new
+        # Exact pre-change states: re-spacing moves attached plait/tally ends
+        # (and add/cut events) to the nearest pin, which isn't reversible by
+        # re-spacing back — so undo restores these verbatim.
+        self._before = [(item, item.get_state())
+                        for _, item in canvas._elements]
+
+    def redo(self):
+        self._canvas.apply_thread(self._new)
+
+    def undo(self):
+        self._canvas.apply_thread(self._old, restore_states=self._before)
+
+
 class SetTrailPairsCommand(QUndoCommand):
     """Change an existing trail's starting pair count in place (edit-after-draw).
 

@@ -11,10 +11,10 @@ from shapely.geometry import LinearRing as ShapelyLinearRing
 from app.geometry.bezier import waypoints_to_bezier, dense_polyline
 from app.geometry.offset import offset_polyline
 from app.geometry.pinholes import trail_edge_pinholes
-from app.constants import PIN_SPACING_MM, PINHOLE_RADIUS_MM, TRAIL_LINE_WIDTH_MM, SELECTION_COLOR
+from app.constants import PINHOLE_RADIUS_MM, TRAIL_LINE_WIDTH_MM, SELECTION_COLOR
+from app.thread_settings import pin_spacing_mm, pair_width_mm, plait_half_width_mm
 
 # Fallback pair-width: pair_width = pin_spacing / 2
-_PAIR_WIDTH_MM = PIN_SPACING_MM / 2.0
 
 # Minimum path length before geometry is computed (avoids degenerate Shapely calls)
 _MIN_PATH_LEN_MM = 2.0
@@ -190,7 +190,7 @@ class Trail(LaceElement):
         # design_decisions.md "Pair-flow architecture / Pair counting convention".
         def passive_half_width(pair_count):
             passive_count = max(1, pair_count - 1)
-            return (passive_count * _PAIR_WIDTH_MM) / 2.0
+            return (passive_count * pair_width_mm()) / 2.0
 
         half_width = passive_half_width(self.effective_starting_pairs())
         self.half_width = half_width
@@ -243,7 +243,7 @@ class Trail(LaceElement):
                 flat_right = [pt for piece in self.right_edge for pt in piece]
                 self.pin_positions, self.worker_order = trail_edge_pinholes(
                     flat_left, flat_right,
-                    PIN_SPACING_MM, segs, half_width,
+                    pin_spacing_mm(), segs, half_width,
                     cusps=self.cusps, closed=False,
                     half_width_fn=offset_fn, centerline=pin_centerline)
             elif len(self.left_edge) == 1 and len(self.right_edge) == 1:
@@ -251,7 +251,7 @@ class Trail(LaceElement):
                 # single-ring trails): full centreline-projection with cusp forcing.
                 self.pin_positions, self.worker_order = trail_edge_pinholes(
                     self.left_edge[0], self.right_edge[0],
-                    PIN_SPACING_MM, segs, half_width,
+                    pin_spacing_mm(), segs, half_width,
                     cusps=self.cusps, closed=self.closed,
                     centerline=pin_centerline)
             else:
@@ -261,10 +261,10 @@ class Trail(LaceElement):
                 self.pin_positions = []
                 for piece in self.left_edge:
                     self.pin_positions.extend(
-                        _arc_length_pinholes(piece, PIN_SPACING_MM, 'a'))
+                        _arc_length_pinholes(piece, pin_spacing_mm(), 'a'))
                 for piece in self.right_edge:
                     self.pin_positions.extend(
-                        _arc_length_pinholes(piece, PIN_SPACING_MM, 'b'))
+                        _arc_length_pinholes(piece, pin_spacing_mm(), 'b'))
 
     # ------------------------------------------------------------------
     # Free pair-flow events (Stage 12)
@@ -393,7 +393,7 @@ class Trail(LaceElement):
             events.append((arc, delta, e.get('side')))
         events.sort(key=lambda x: x[0])
 
-        pw = _PAIR_WIDTH_MM
+        pw = pair_width_mm()
         # Baseline symmetric offset for the starting pair count (passives only).
         base = (max(1, self.effective_starting_pairs() - 1) * pw) / 2.0
         oa = ob = base

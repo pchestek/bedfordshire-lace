@@ -6,11 +6,13 @@ from PySide6.QtGui import QPen, QColor
 from PySide6.QtWidgets import QGraphicsLineItem, QGraphicsEllipseItem
 
 from app.tools.base_tool import BaseTool
-from app.elements.plait import Plait, PlaitItem, PICOT_T_VALUES, _PLAIT_HALF_WIDTH_MM
+from app.elements.plait import Plait, PlaitItem, PICOT_T_VALUES
 from app.constants import SNAP_RADIUS_MM, PINHOLE_RADIUS_MM
+from app.thread_settings import pin_spacing_mm, pair_width_mm, plait_half_width_mm
 
 # Max perpendicular distance from a plait line to count as a "body click"
-_BODY_CLICK_RADIUS_MM = _PLAIT_HALF_WIDTH_MM + 2.0
+def _body_click_radius_mm():
+    return plait_half_width_mm() + 2.0
 
 _SNAP_R     = PINHOLE_RADIUS_MM * 2.5  # visual radius of snap indicator
 _START_R    = PINHOLE_RADIUS_MM * 3.0  # visual radius of start-pin indicator
@@ -124,10 +126,10 @@ class PlaitTool(BaseTool):
     def _find_plait_body_click(self, cx, cy):
         """
         Return (plait, item, t_snapped, side) if (cx, cy) falls within
-        _BODY_CLICK_RADIUS_MM of any plait's line segment.
+        _body_click_radius_mm() of any plait's line segment.
         t is snapped to the nearest quarter-point; side is +1 or -1.
         """
-        best_dist = _BODY_CLICK_RADIUS_MM
+        best_dist = _body_click_radius_mm()
         best      = None
 
         for plait, item in self._canvas.plaits():

@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem, 
 
 from app.constants import (
     PX_PER_MM, DEFAULT_CANVAS_WIDTH_MM, DEFAULT_CANVAS_HEIGHT_MM,
-    ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, ARROW_KEY_SCROLL_PX, PIN_SPACING_MM,
+    ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, ARROW_KEY_SCROLL_PX,
 )
 from app.tools.select_tool import SelectTool
 from app.tools.pan_tool import PanTool
@@ -21,6 +21,7 @@ from app.tools.node_tool import NodeTool
 from app.tools.pair_flow_tool import PairFlowTool
 from app.tools.junction_tool import JunctionTool
 from app.thread_layer_item import ThreadLayerItem
+from app.thread_settings import pin_spacing_mm, pair_width_mm, plait_half_width_mm
 
 
 class _GridItem(QGraphicsItem):
@@ -44,11 +45,11 @@ class _GridItem(QGraphicsItem):
 
     def paint(self, painter, option, widget=None):
         zoom = self._canvas._zoom
-        if PIN_SPACING_MM * PX_PER_MM * zoom < 4.0:
+        if pin_spacing_mm() * PX_PER_MM * zoom < 4.0:
             return
 
         exposed = option.exposedRect
-        step = PIN_SPACING_MM
+        step = pin_spacing_mm()
         x0 = max(0.0,                    math.floor(exposed.left()   / step) * step)
         x1 = min(self._canvas._canvas_w, math.ceil( exposed.right()  / step) * step)
         y0 = max(0.0,                    math.floor(exposed.top()    / step) * step)
@@ -78,6 +79,7 @@ class LaceCanvas(QGraphicsView):
     zoom_changed = Signal(float)         # zoom factor
     tool_changed = Signal(str)           # tool name, emitted on every tool switch
     warnings_changed = Signal(list)      # [{'x','y','message'}], junction validation
+    thread_changed = Signal()            # pattern thread (→ spacing) changed
 
     def __init__(self, parent=None):
         scene = QGraphicsScene()
@@ -410,8 +412,11 @@ class LaceCanvas(QGraphicsView):
 
     def dump_document(self) -> dict:
         """Return a serialisable dict representing the current document."""
+        from app import thread_settings
+        t = thread_settings.current()
         return {
-            'version': 2,
+            'version': 3,
+            'thread': t.to_dict() if t else None,
             'elements': [item.get_state() for _, item in self._elements],
             'junctions': [dict(m) for m in self._junction_markers],
         }
@@ -425,7 +430,14 @@ class LaceCanvas(QGraphicsView):
         from app.elements.bud import Bud, BudItem
         from app.elements.cloth_figure import ClothFigure, ClothFigureItem
 
+        from app import thread_settings
         self.clear()
+        # Thread first: every element's geometry is built from its spacing.
+        # Older files have no thread → legacy fixed spacing.
+        thread_settings.set_current(
+            thread_settings.ThreadSettings.from_dict(data.get('thread')))
+        self._grid_item.update()
+        self.thread_changed.emit()
         for ed in data.get('elements', []):
             etype = ed.get('type')
             if etype == 'trail':
@@ -496,6 +508,173 @@ class LaceCanvas(QGraphicsView):
         self.recompute_threads()
         self.recompute_warnings()
         self.recompute_pair_labels()
+
+    # ── Thread / spacing ──────────────────────────────────────────────────────
+
+    def apply_thread(self, settings, restore_states=None):
+        """Set the pattern thread (None = legacy spacing) and re-lay-out every
+        element at the new spacing.  Not undoable by itself — use
+        change_thread() for an undoable edit.  `restore_states` = exact
+        [(item, state)] to put back instead of re-attaching (used by undo)."""
+        from app import thread_settings
+        thread_settings.set_current(settings)
+        if restore_states is not None:
+            for item, state in restore_states:
+                item.set_state(state)
+            self._grid_item.update()
+            self._on_undo_redo()
+        else:
+            self.relayout_all()
+        self.thread_changed.emit()
+
+    def change_thread(self, settings):
+        """Undoable thread change (Pattern → Thread…)."""
+        from app import thread_settings
+        from app.undo_commands import SetThreadCommand
+        self._undo_stack.push(
+            SetThreadCommand(self, thread_settings.current(), settings))
+
+    def relayout_all(self):
+        """Rebuild every element's geometry from its saved state (picks up a
+        new pin spacing / pair width), then the whole derived-state chain."""
+        from app.thread_settings import pin_spacing_mm
+        # Before re-spacing: note which trail pin each plait/tally end (and
+        # each manual add/cut event) sits on, by (trail, side, arc, corner).
+        # The centreline doesn't change with spacing, so arc position is a
+        # stable way to find "the same pin" afterwards.
+        attach = self._snapshot_pin_attachments(tol=0.4 * pin_spacing_mm())
+        for _, item in self._elements:
+            item.set_state(item.get_state())
+        self._grid_item.update()
+        self._on_undo_redo()
+        # Move attached ends onto their pin's new position.  Moving a connector
+        # can shift auto-narrow steps slightly, so settle in a couple of rounds.
+        for _ in range(3):
+            if not self._reattach_pins(attach):
+                break
+            self._on_undo_redo()
+
+    # Connector end keys: which state fields are pin positions, per type.
+    _CONNECTOR_END_KEYS = {'plait': ('start', 'end'),
+                           'leaf': ('pin1', 'pin2'),
+                           'rect': ('pin1', 'pin2')}
+
+    def _snapshot_pin_attachments(self, tol):
+        """Record every connector end / free event that sits on a trail pin.
+
+        Returns a list of dicts:
+          {'kind': 'end', 'item', 'key'} or {'kind': 'event', 'trail', 'index'}
+          + {'trail', 'side', 'arc', 'corner', 'old': (x, y)}
+        Also records connector ends chained to another moved end (a plait
+        hanging off a tally's pin) as {'kind': 'end', 'follow': (x, y)}.
+        """
+        from app.elements.trail import Trail
+        trails = [e for e, _ in self._elements if isinstance(e, Trail)]
+
+        def on_pin(x, y):
+            best, best_d = None, tol
+            for t in trails:
+                for p in t.pin_positions:
+                    d = math.hypot(p['x'] - x, p['y'] - y)
+                    if d < best_d and 'arc' in p:
+                        best, best_d = (t, p), d
+            return best
+
+        out, moved_old = [], []
+        for e, item in self._elements:
+            if isinstance(e, Trail):
+                for i, ev in enumerate(e.free_events):
+                    hit = on_pin(ev['x'], ev['y'])
+                    if hit:
+                        t, p = hit
+                        out.append({'kind': 'event', 'owner': e, 'index': i,
+                                    'trail': t, 'side': p['side'], 'arc': p['arc'],
+                                    'corner': p.get('corner', False),
+                                    'old': (ev['x'], ev['y'])})
+                continue
+            keys = self._CONNECTOR_END_KEYS.get(getattr(e, 'element_type', None))
+            if not keys:
+                continue
+            st = item.get_state()
+            for key in keys:
+                x, y = st[key]
+                hit = on_pin(x, y)
+                if hit:
+                    t, p = hit
+                    out.append({'kind': 'end', 'item': item, 'key': key,
+                                'trail': t, 'side': p['side'], 'arc': p['arc'],
+                                'corner': p.get('corner', False), 'old': (x, y)})
+                    moved_old.append((x, y))
+        # Second pass: ends not on a trail pin but sitting exactly on another
+        # end that IS (e.g. a plait attached to a tally's trail-side pin).
+        for e, item in self._elements:
+            keys = self._CONNECTOR_END_KEYS.get(getattr(e, 'element_type', None))
+            if not keys:
+                continue
+            st = item.get_state()
+            for key in keys:
+                x, y = st[key]
+                if any(r.get('item') is item and r['key'] == key for r in out
+                       if r['kind'] == 'end'):
+                    continue
+                for ox, oy in moved_old:
+                    if math.hypot(ox - x, oy - y) < 0.05:
+                        out.append({'kind': 'follow', 'item': item, 'key': key,
+                                    'old': (x, y), 'leader': (ox, oy)})
+                        break
+        return out
+
+    def _reattach_pins(self, attach):
+        """Move each recorded end/event onto the trail pin now at the same
+        (side, arc).  Returns True if anything moved."""
+        def new_pin(rec):
+            pins = [p for p in rec['trail'].pin_positions
+                    if p.get('side') == rec['side'] and 'arc' in p]
+            if rec['corner']:
+                corners = [p for p in pins if p.get('corner')]
+                pins = corners or pins
+            if not pins:
+                return None
+            p = min(pins, key=lambda p: abs(p['arc'] - rec['arc']))
+            return (p['x'], p['y'])
+
+        moved = False
+        leader_new = {}
+        touched_trails = set()
+        for rec in attach:
+            if rec['kind'] == 'follow':
+                continue
+            pos = new_pin(rec)
+            if pos is None:
+                continue
+            leader_new[rec['old']] = pos
+            if rec['kind'] == 'end':
+                st = rec['item'].get_state()
+                cur = st[rec['key']]
+                if math.hypot(cur[0] - pos[0], cur[1] - pos[1]) > 1e-4:
+                    st[rec['key']] = pos
+                    rec['item'].set_state(st)
+                    moved = True
+            else:
+                ev = rec['owner'].free_events[rec['index']]
+                if math.hypot(ev['x'] - pos[0], ev['y'] - pos[1]) > 1e-4:
+                    ev['x'], ev['y'] = pos
+                    touched_trails.add(id(rec['owner']))
+                    moved = True
+        for rec in attach:
+            if rec['kind'] != 'follow' or rec['leader'] not in leader_new:
+                continue
+            pos = leader_new[rec['leader']]
+            st = rec['item'].get_state()
+            cur = st[rec['key']]
+            if math.hypot(cur[0] - pos[0], cur[1] - pos[1]) > 1e-4:
+                st[rec['key']] = pos
+                rec['item'].set_state(st)
+                moved = True
+        for e, item in self._elements:
+            if id(e) in touched_trails:
+                item.set_state(item.get_state())
+        return moved
 
     def node_tool(self):
         return self._node_tool
@@ -649,7 +828,7 @@ class LaceCanvas(QGraphicsView):
         pair count).  Derived state — not saved, not in the undo stack.
         """
         import math
-        from app.elements.trail import Trail, _PAIR_WIDTH_MM
+        from app.elements.trail import Trail
         from app.thread_tracer import _build_marker_junctions
 
         trail_items = {id(e): (e, it) for e, it in self._elements
@@ -660,7 +839,7 @@ class LaceCanvas(QGraphicsView):
             t.merge_reshape = None
 
         def half_w(pairs):
-            return (max(1, pairs - 1) * _PAIR_WIDTH_MM) / 2.0
+            return (max(1, pairs - 1) * pair_width_mm()) / 2.0
 
         def leg_body_len(t):
             pts = t.centerline if t.centerline else t.waypoints
@@ -770,12 +949,11 @@ class LaceCanvas(QGraphicsView):
                          'is_left': is_left, 'side': 'a' if is_left else 'b',
                          'oriented': oriented, 'tip': oriented[-1]})
 
-        from app.elements.trail import _PAIR_WIDTH_MM
         t0, t1 = info[0]['tip'], info[1]['tip']
         notch = ((t0[0] + t1[0]) / 2.0, (t0[1] + t1[1]) / 2.0)
         # Trim the last stretch and let the inner edge converge straight into the
         # notch, instead of running flat then jumping to it (which made a beak).
-        converge = _PAIR_WIDTH_MM * 1.3
+        converge = pair_width_mm() * 1.3
 
         candidates = []                       # near-notch inner pins, for the join pin
         for inf in info:
@@ -1055,7 +1233,7 @@ class LaceCanvas(QGraphicsView):
                 bud.radius = 0.0
                 bud.ring_pins = []
             else:
-                bud.radius = max(2.4, n * PIN_SPACING_MM / (2 * math.pi))
+                bud.radius = max(2.4, n * pin_spacing_mm() / (2 * math.pi))
                 bud.ring_pins = [(cx + bud.radius * math.cos(a),
                                   cy + bud.radius * math.sin(a)) for a in bearings]
             item.update_data(bud)
@@ -1081,7 +1259,7 @@ class LaceCanvas(QGraphicsView):
             px, py = cr.P
             pins = [(float(x), float(y)) for x, y in cr.pins()]
             R = max(math.hypot(x - px, y - py) for x, y in pins) \
-                + 0.5 * PIN_SPACING_MM
+                + 0.5 * pin_spacing_mm()
             for tid in ids:
                 t = id_map.get(tid)
                 if t is None or not t.worker_order:
@@ -1129,7 +1307,7 @@ class LaceCanvas(QGraphicsView):
                 math.hypot(c[0] - cr.P[0], c[1] - cr.P[1])
                 for c in cr.pins()
             )
-            zones.append((cr.P, max_corner + 0.5 * PIN_SPACING_MM))
+            zones.append((cr.P, max_corner + 0.5 * pin_spacing_mm()))
 
         for trail, item in trails:
             changed = False

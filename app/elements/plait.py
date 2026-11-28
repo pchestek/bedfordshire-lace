@@ -6,11 +6,11 @@ from PySide6.QtGui import QPen, QBrush, QColor, QPainterPath
 from PySide6.QtWidgets import QGraphicsItem
 
 from app.elements.base_element import LaceElement, _rot
-from app.constants import TRAIL_LINE_WIDTH_MM, PICOT_RADIUS_MM, PIN_SPACING_MM, SELECTION_COLOR
+from app.constants import TRAIL_LINE_WIDTH_MM, PICOT_RADIUS_MM, SELECTION_COLOR
+from app.thread_settings import pin_spacing_mm, pair_width_mm, plait_half_width_mm
 
 
-# A plait is 2 pairs; pair_width = PIN_SPACING_MM / 2, so plait half-width = PIN_SPACING_MM / 2
-_PLAIT_HALF_WIDTH_MM = PIN_SPACING_MM / 2.0
+# A plait is 2 pairs; pair_width = pin_spacing_mm() / 2, so plait half-width = pin_spacing_mm() / 2
 
 # Quarter-point positions along the plait where picots may be placed
 PICOT_T_VALUES = (0.25, 0.5, 0.75)
@@ -93,8 +93,8 @@ class Plait(LaceElement):
         # Perpendicular (rotate 90° CCW): (-dy, dx), then scale by side
         nx = -dy * picot.side
         ny =  dx * picot.side
-        return (px + nx * _PLAIT_HALF_WIDTH_MM,
-                py + ny * _PLAIT_HALF_WIDTH_MM)
+        return (px + nx * plait_half_width_mm(),
+                py + ny * plait_half_width_mm())
 
 
 class PlaitItem(QGraphicsItem):
@@ -176,7 +176,7 @@ class PlaitItem(QGraphicsItem):
         sx, sy = self._plait.start
         ex, ey = self._plait.end
         # Margin includes ~2.5mm for direction-marker triangles past each end.
-        margin = _PLAIT_HALF_WIDTH_MM + PICOT_RADIUS_MM + 2.5
+        margin = plait_half_width_mm() + PICOT_RADIUS_MM + 2.5
         x = min(sx, ex) - margin
         y = min(sy, ey) - margin
         w = max(abs(ex - sx), 0.1) + 2 * margin

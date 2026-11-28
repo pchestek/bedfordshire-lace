@@ -1,6 +1,7 @@
 import copy
 import math
 from math import cos, sin, radians
+from app.thread_settings import pin_spacing_mm, pair_width_mm, plait_half_width_mm
 
 def _find_trail_join(trail_a, trail_b):
     """
@@ -36,7 +37,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QPen, QColor
 from PySide6.QtWidgets import QGraphicsView, QGraphicsItem, QGraphicsEllipseItem
 
-from app.constants import PIN_SPACING_MM, PIN_SNAP_RADIUS_MM
+from app.constants import PIN_SNAP_RADIUS_MM
 from app.undo_commands import capture_state, EditElementsCommand, RemoveElementsCommand, AddElementCommand
 from app.elements.plait import PlaitItem as _PlaitItem
 from app.elements.leaf_tally import LeafTallyItem as _LeafTallyItem
@@ -279,7 +280,7 @@ class SelectTool(BaseTool):
                     if hasattr(i, 'apply_move') and i.isSelected()]
         if not selected:
             return False
-        step = PIN_SPACING_MM / 10 if modifiers & Qt.KeyboardModifier.ShiftModifier else PIN_SPACING_MM
+        step = pin_spacing_mm() / 10 if modifiers & Qt.KeyboardModifier.ShiftModifier else pin_spacing_mm()
         dx = dy = 0.0
         if key == Qt.Key.Key_Left:  dx = -step
         elif key == Qt.Key.Key_Right: dx =  step
@@ -311,7 +312,7 @@ class SelectTool(BaseTool):
         if not selected:
             return
 
-        offset = PIN_SPACING_MM
+        offset = pin_spacing_mm()
         self._canvas.scene().clearSelection()
         self._canvas.undo_stack().beginMacro("Duplicate")
 

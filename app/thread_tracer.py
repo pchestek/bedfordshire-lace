@@ -27,6 +27,7 @@ See docs/phase-c-junctions.md §7, §11.
 import math
 from collections import deque
 from dataclasses import dataclass, field
+from app.thread_settings import pin_spacing_mm, pair_width_mm, plait_half_width_mm
 
 _CONN_SNAP_MM = 3.0   # matches SNAP_RADIUS_MM in trail tool
 _ENDPOINT_EPS_MM = 0.5  # a trail pin this close to waypoint[0]/[-1] is an endpoint
@@ -159,13 +160,12 @@ def _near_trail_end(trail, px, py):
     at the very end is a handoff, not a mid-trail branch, and must NOT narrow the
     whole trail."""
     from app.elements.trail import _polyline_arcs, _nearest_arc
-    from app.constants import PIN_SPACING_MM
     if trail.closed or not trail.centerline:
         return False
     arcs = _polyline_arcs(trail.centerline)
     total = arcs[-1] if arcs else 0.0
     a = _nearest_arc(trail.centerline, arcs, (px, py))
-    tol = PIN_SPACING_MM * 0.75
+    tol = pin_spacing_mm() * 0.75
     return a <= tol or a >= total - tol
 
 

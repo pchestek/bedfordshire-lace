@@ -16,8 +16,8 @@ from PySide6.QtWidgets import QGraphicsItem
 
 from app.elements.base_element import LaceElement, _rot
 from app.geometry.bezier import waypoints_to_bezier, dense_polyline
-from app.constants import (TRAIL_LINE_WIDTH_MM, PINHOLE_RADIUS_MM,
-                           PIN_SPACING_MM, SELECTION_COLOR)
+from app.constants import (TRAIL_LINE_WIDTH_MM, PINHOLE_RADIUS_MM, SELECTION_COLOR)
+from app.thread_settings import pin_spacing_mm, pair_width_mm, plait_half_width_mm
 
 _FILL = QColor(0, 0, 0, 28)          # faint on-screen clothwork fill
 
@@ -40,9 +40,9 @@ def _perimeter_pins(dense):
         arcs.append(arcs[-1] + math.hypot(dense[i][0] - dense[i-1][0],
                                           dense[i][1] - dense[i-1][1]))
     total = arcs[-1]
-    if total < PIN_SPACING_MM:
+    if total < pin_spacing_mm():
         return [tuple(dense[0])]
-    n = max(1, int(round(total / PIN_SPACING_MM)))
+    n = max(1, int(round(total / pin_spacing_mm())))
     step = total / n
     pins = []
     j = 0
@@ -68,7 +68,7 @@ def _line_pins(polyline):
     total = arcs[-1]
     if total < 1e-6:
         return [tuple(polyline[0])]
-    n = max(1, int(round(total / PIN_SPACING_MM)))
+    n = max(1, int(round(total / pin_spacing_mm())))
     step = total / n
     pins, j = [], 0
     for k in range(n + 1):                       # inclusive of the far endpoint

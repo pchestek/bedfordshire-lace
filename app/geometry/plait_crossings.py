@@ -12,10 +12,11 @@ end-to-end lattice node) are not body-crossings.  Nearby crossings are clustered
 so three plaits through one point become a single (six-pair) node.
 """
 import math
+from app.thread_settings import pin_spacing_mm, pair_width_mm, plait_half_width_mm
 
-from app.constants import PIN_SPACING_MM
 
-_CLUSTER_MM = PIN_SPACING_MM * 0.5   # merge crossings closer than this into one node
+def _cluster_mm():
+    return pin_spacing_mm() * 0.5   # merge crossings closer than this into one node
 _END_EPS    = 0.08                   # exclude intersections this close (in t/u) to an endpoint
 
 
@@ -60,7 +61,7 @@ def find_plait_crossings(plaits):
         for node in nodes:
             cx = sum(p[0] for p in node['pts']) / len(node['pts'])
             cy = sum(p[1] for p in node['pts']) / len(node['pts'])
-            if math.hypot(P[0] - cx, P[1] - cy) <= _CLUSTER_MM:
+            if math.hypot(P[0] - cx, P[1] - cy) <= _cluster_mm():
                 node['pts'].append(P)
                 node['plaits'].update((pa, pb))
                 placed = True

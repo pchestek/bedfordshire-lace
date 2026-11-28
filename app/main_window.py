@@ -1,7 +1,7 @@
 import os
 import json
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QGridLayout,
@@ -31,6 +31,9 @@ class MainWindow(QMainWindow):
         self._build_status_bar()
         self._connect_signals()
         self._update_title()
+        self._update_thread_label()
+        # A new pattern starts by asking for the thread (after the window shows).
+        QTimer.singleShot(0, self._prompt_thread_for_new)
 
     # ── UI layout ─────────────────────────────────────────────────────────────
 
@@ -124,6 +127,12 @@ class MainWindow(QMainWindow):
 
         self._act_select_all.setEnabled(False)
 
+        # Pattern
+        pattern_menu = menu.addMenu("&Pattern")
+        act_thread = pattern_menu.addAction("&Thread…")
+        act_thread.setShortcut(QKeySequence("Ctrl+T"))
+        act_thread.triggered.connect(self._on_thread)
+
         # View
         view_menu = menu.addMenu("&View")
         act_zoom_in = view_menu.addAction("Zoom &In")
@@ -180,6 +189,11 @@ class MainWindow(QMainWindow):
         self._lbl_zoom.setMinimumWidth(60)
         self._lbl_zoom.setStyleSheet("font-size: 9pt; color: #505050;")
 
+        self._lbl_thread = QLabel()
+        self._lbl_thread.setStyleSheet("font-size: 9pt; color: #505050;")
+        self._lbl_thread.setToolTip("Pattern thread — Pattern ▸ Thread… (Ctrl+T) to change")
+
+        sb.addPermanentWidget(self._lbl_thread)
         sb.addPermanentWidget(self._lbl_coords)
         sb.addPermanentWidget(self._lbl_zoom)
 
@@ -189,6 +203,7 @@ class MainWindow(QMainWindow):
         self._toolbar.tool_selected.connect(self._on_tool_selected)
         self._canvas.cursor_moved.connect(self._on_cursor_moved)
         self._canvas.zoom_changed.connect(self._on_zoom_changed)
+        self._canvas.thread_changed.connect(self._update_thread_label)
 
         # Wire the trail pairs spinner → trail tool
         self._options_bar.trail_page().pairs_changed.connect(
@@ -309,6 +324,42 @@ class MainWindow(QMainWindow):
         self._current_path = None
         self._dirty = False
         self._update_title()
+        self._prompt_thread_for_new()
+
+    # ── Thread ────────────────────────────────────────────────────────────────
+
+    def _prompt_thread_for_new(self):
+        """Ask for the thread at the start of a new pattern.  Cancel keeps the
+        last-used thread (or the legacy spacing if none was ever set)."""
+        from app.thread_dialog import ask_thread
+        from app import thread_settings
+        t = ask_thread(self, intro=(
+            "What thread is this pattern for?\n"
+            "Wrap it around a stick so the turns lie touching, and count the "
+            "wraps across a known length."))
+        if t is not None:
+            self._canvas.apply_thread(t)          # empty pattern: no undo entry
+        else:
+            self._canvas.apply_thread(thread_settings.current())
+
+    def _on_thread(self):
+        from app.thread_dialog import ask_thread
+        from app import thread_settings
+        t = ask_thread(self, initial=thread_settings.current())
+        if t is not None and t != thread_settings.current():
+            self._canvas.change_thread(t)
+
+    def _update_thread_label(self):
+        from app import thread_settings
+        t = thread_settings.current()
+        if t is None:
+            self._lbl_thread.setText(
+                f"Thread: not set · pins {thread_settings.pin_spacing_mm():.2f} mm")
+        else:
+            unit = 'in' if t.unit == 'inch' else 'cm'
+            length = f"{t.length:g} {unit}"
+            self._lbl_thread.setText(
+                f"Thread: {t.wraps:g} wraps / {length} · pins {t.pin_spacing_mm:.2f} mm")
 
     def _on_open(self):
         if not self._confirm_discard():
