@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bedfordshire Lace Designer — Cheat Sheet</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font: 14px/1.45 system-ui, Arial, sans-serif; color:#000; max-width:900px; margin:24px auto; padding:0 20px; }
+  h1 { font-family: Palatino, Georgia, serif; font-size:26px; margin:0 0 2px; }
+  .lede { color:#444; margin:0 0 18px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  section { border:1px solid #bbb; border-radius:6px; padding:12px 14px; break-inside:avoid; }
+  section.wide { grid-column:1 / -1; }
+  h2 { font-size:15px; margin:0 0 8px; border-bottom:1px solid #000; padding-bottom:4px; }
+  h3 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; margin:0 0 6px; }
+  table { width:100%; border-collapse:collapse; }
+  td { padding:3px 0; vertical-align:top; border-top:1px solid #eee; }
+  tr:first-child td { border-top:0; }
+  td.k { text-align:right; white-space:nowrap; color:#000; }
+  kbd { font:11px monospace; border:1px solid #999; border-bottom-width:2px; border-radius:4px; padding:1px 5px; }
+  kbd.t { background:#000; color:#fff; border-color:#000; font-weight:700; }
+  .note { color:#444; font-size:12px; margin:8px 0 0; }
+  ol { margin:6px 0 0; padding-left:20px; }
+  ol li { margin:5px 0; }
+  .warn { border:1.5px solid #000; border-radius:50%; padding:0 5px; font-weight:700; font-size:11px; }
+  @media print { body { margin:0; } section { box-shadow:none; } }
+</style>
+</head>
+<body>
+
+<h1>Bedfordshire Lace Designer</h1>
+<p class="lede">Menus, tools &amp; keyboard shortcuts. Solid keys switch tools. Start the program with <kbd>lace</kbd> in a terminal; it opens on a start screen — choose <b>New Pattern…</b> (asks for the thread) or <b>Open Pattern…</b>.</p>
+
+<div class="grid">
+
+  <section>
+    <h2>File</h2>
+    <table>
+      <tr><td>New (asks for the thread first)</td><td class="k"><kbd>Ctrl</kbd> <kbd>N</kbd></td></tr>
+      <tr><td>Open…</td><td class="k"><kbd>Ctrl</kbd> <kbd>O</kbd></td></tr>
+      <tr><td>Save</td><td class="k"><kbd>Ctrl</kbd> <kbd>S</kbd></td></tr>
+      <tr><td>Save As…</td><td class="k"><kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>S</kbd></td></tr>
+      <tr><td>Close (back to start screen)</td><td class="k"><kbd>Ctrl</kbd> <kbd>W</kbd></td></tr>
+      <tr><td>Print… (1:1 pricking)</td><td class="k"><kbd>Ctrl</kbd> <kbd>P</kbd></td></tr>
+      <tr><td>Export PDF / SVG</td><td class="k">menu</td></tr>
+      <tr><td>Quit</td><td class="k"><kbd>Ctrl</kbd> <kbd>Q</kbd></td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Edit, Pattern &amp; View</h2>
+    <table>
+      <tr><td>Undo</td><td class="k"><kbd>Ctrl</kbd> <kbd>Z</kbd></td></tr>
+      <tr><td>Redo</td><td class="k"><kbd>Ctrl</kbd> <kbd>Y</kbd></td></tr>
+      <tr><td>Pattern ▸ Thread… (thread size)</td><td class="k"><kbd>Ctrl</kbd> <kbd>T</kbd></td></tr>
+      <tr><td>Zoom In / Out</td><td class="k"><kbd>Ctrl</kbd> <kbd>=</kbd> / <kbd>−</kbd></td></tr>
+      <tr><td>Fit Page</td><td class="k"><kbd>Ctrl</kbd> <kbd>0</kbd></td></tr>
+      <tr><td>Thread Layer (colours)</td><td class="k"><kbd>W</kbd></td></tr>
+      <tr><td>Ruler Units: inches / cm / mm</td><td class="k">View menu</td></tr>
+      <tr><td>Grid / Warnings panel</td><td class="k">toggle</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Tools <span style="font-weight:400;font-size:11px;color:#666">— press to switch</span></h2>
+    <table>
+      <tr><td>Select</td><td class="k"><kbd class="t">S</kbd></td></tr>
+      <tr><td>Node — edit waypoints</td><td class="k"><kbd class="t">N</kbd></td></tr>
+      <tr><td>Trail</td><td class="k"><kbd class="t">T</kbd></td></tr>
+      <tr><td>Circle Trail</td><td class="k"><kbd class="t">O</kbd></td></tr>
+      <tr><td>Plait</td><td class="k"><kbd class="t">P</kbd></td></tr>
+      <tr><td>Leaf Tally</td><td class="k"><kbd class="t">L</kbd></td></tr>
+      <tr><td>Rect Tally</td><td class="k"><kbd class="t">R</kbd></td></tr>
+      <tr><td>Bud</td><td class="k"><kbd class="t">B</kbd></td></tr>
+      <tr><td>Cloth Figure</td><td class="k"><kbd class="t">C</kbd></td></tr>
+      <tr><td>Pair Flow</td><td class="k"><kbd class="t">F</kbd></td></tr>
+      <tr><td>Merge / Split</td><td class="k"><kbd class="t">M</kbd></td></tr>
+      <tr><td>Start Point</td><td class="k"><kbd class="t">.</kbd></td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Tool actions</h2>
+    <p class="note" style="margin-top:0"><b>Select:</b> click select · <kbd>Tab</kbd> cycle · <kbd>Alt</kbd>+click cycle overlapping · <kbd>⇧</kbd>+click add/remove · <kbd>[</kbd> <kbd>]</kbd> rotate 5° · rotate handle + <kbd>⇧</kbd> = 15° steps · arrows nudge · <kbd>Ctrl</kbd><kbd>D</kbd> duplicate · <kbd>J</kbd> join trails.</p>
+    <p class="note"><b>Node:</b> drag handle to move · click trail to insert point · <kbd>⇧</kbd>+click toggle cusp/smooth · <kbd>Del</kbd> remove.</p>
+    <p class="note"><b>Trail:</b> click add point · <kbd>⇧</kbd>+click sharp corner · double-click finish · click start point to close.</p>
+    <p class="note"><b>Plait:</b> click pinhole to start/end · click body to add/remove a picot.</p>
+    <p class="note"><b>Leaf / Rect Tally:</b> click a pin, drag for angle/length, release (width ratio on the options bar). Hold <kbd>⇧</kbd> while dragging to keep the angle to 15° steps (90° = vertical).</p>
+    <p class="note"><b>Circle Trail:</b> press at the centre, drag out the radius, release.</p>
+    <p class="note"><b>Bud:</b> click to place the centre, then run plaits into it.</p>
+    <p class="note"><b>Cloth Figure:</b> click outline points (<kbd>⇧</kbd>+click sharp point), click first point or double-click to close; then click inside to draw veins, double-click to finish.</p>
+    <p class="note"><b>Start Point:</b> click a trail pin (one per pattern; click another pin to move, click the flag to remove).</p>
+    <p class="note"><b>Pair Flow:</b> click pin to focus · <kbd>+</kbd> add pair · <kbd>−</kbd> cut pair · <kbd>0</kbd> clear · click ▶ to flip direction · <kbd>Esc</kbd> unfocus.</p>
+    <p class="note"><b>Global:</b> <kbd>Esc</kbd> cancels · arrows nudge selection else scroll.</p>
+  </section>
+
+  <section>
+    <h2>Moving around</h2>
+    <table>
+      <tr><td>Zoom</td><td class="k">pinch on touchpad</td></tr>
+      <tr><td>Move around the page</td><td class="k">two-finger swipe</td></tr>
+      <tr><td>Zoom at the cursor</td><td class="k"><kbd>Ctrl</kbd> + swipe / wheel</td></tr>
+      <tr><td>Mouse wheel</td><td class="k">scroll (<kbd>⇧</kbd> sideways)</td></tr>
+      <tr><td>Drag to pan</td><td class="k">hold <kbd>H</kbd> + drag</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Pairs &amp; narrowing</h2>
+    <p class="note" style="margin-top:0"><b>Pair count</b> = all pairs incl. the worker: a 5-pair trail is 1 worker + 4 passives. Width comes from the passives.</p>
+    <p class="note"><b>One rule:</b> a trail narrows (or widens) <b>where the pairs are removed</b> (or added).</p>
+    <ul style="margin:4px 0 0;padding-left:18px;font-size:12px;color:#444">
+      <li>Pairs leaving into a plait or tally → only that edge comes in; the other edge stays straight. Tally/plait ends on that edge follow it in.</li>
+      <li>Pairs cut out with Pair Flow → taken from the middle, so both edges close in evenly.</li>
+    </ul>
+    <p class="note"><b>Closed loops</b> (e.g. a bookmark border) narrow only once a <b>Start Point</b> is on them: the work runs from the start down both sides at once, meeting half-way round. Without one, a loop stays full width.</p>
+  </section>
+
+  <section class="wide">
+    <h2>Merge &amp; Split — the ◆ Merge/Split tool (<kbd class="t">M</kbd>)</h2>
+    <p class="note" style="margin-top:0">One tool for both. Drop a marker where trail ends meet; the ▶ directions decide (▶ <b>exits</b> at the point = flows in; ▶ <b>enters</b> = flows out).</p>
+    <div class="grid" style="margin-top:8px">
+      <div>
+        <h3>Merge — two in, one out</h3>
+        <ol>
+          <li>Draw the <b>two arms</b> ending at one point, then the <b>continuing trail</b> from it — leave its pair count alone, it <b>auto-sets to A + B</b>.</li>
+          <li>Both arms flow <b>in</b>, continuing trail flows <b>out</b> (defaults usually do this).</li>
+          <li><kbd class="t">M</kbd>, click the point → diamond appears.</li>
+          <li><kbd>W</kbd> → arm colours flow into the wider trail.</li>
+        </ol>
+      </div>
+      <div>
+        <h3>Split — one in, two out</h3>
+        <ol>
+          <li>Draw the <b>trunk</b> ending at a point + <b>two arms</b> leaving it. <b>Set each arm's pairs</b> (they should sum to the trunk).</li>
+          <li>Trunk flows <b>in</b>, both arms flow <b>out</b>.</li>
+          <li><kbd class="t">M</kbd>, click the point → diamond appears.</li>
+          <li><kbd>W</kbd> → trunk colours divide; arms not summing to the trunk raise a <span class="warn">!</span> badge.</li>
+        </ol>
+      </div>
+    </div>
+    <p class="note"><b>Remove a junction:</b> Merge/Split tool, click the diamond again. Pair count = total pairs incl. the worker; the spare worker becomes a passive (adds a drawn column via the pairs−1 rule, not a pair), so C = A + B.</p>
+  </section>
+
+</div>
+</body>
+</html>
