@@ -6,6 +6,7 @@ from PySide6.QtGui import QPen, QColor
 from PySide6.QtWidgets import QGraphicsEllipseItem
 
 from app.tools.base_tool import BaseTool
+from app.tools.angle_snap import shift_held, constrained_end
 from app.elements.leaf_tally import LeafTally, LeafTallyItem
 from app.constants import SNAP_RADIUS_MM, PINHOLE_RADIUS_MM
 
@@ -75,13 +76,12 @@ class LeafTallyTool(BaseTool):
                 self._remove_item('_snap_indicator')
             return
 
-        # During drag: snap candidate for pin2
-        if nearest is not None:
-            self._set_snap_indicator(*nearest)
-            tx, ty = nearest
+        # During drag: snap candidate for pin2 (Shift = 15° angle steps)
+        (tx, ty), pin = self._drag_end(cx, cy, event)
+        if pin is not None:
+            self._set_snap_indicator(*pin)
         else:
             self._remove_item('_snap_indicator')
-            tx, ty = cx, cy
 
         sx, sy = self._start
         L = math.hypot(tx - sx, ty - sy)
@@ -92,8 +92,7 @@ class LeafTallyTool(BaseTool):
         if event.button() != Qt.MouseButton.LeftButton or self._start is None:
             return
         cx, cy = scene_pos.x(), scene_pos.y()
-        nearest = self._nearest_pin(cx, cy)
-        ex, ey = nearest if nearest is not None else (cx, cy)
+        (ex, ey), _ = self._drag_end(cx, cy, event)
 
         sx, sy = self._start
         L = math.hypot(ex - sx, ey - sy)
@@ -115,6 +114,18 @@ class LeafTallyTool(BaseTool):
     # ------------------------------------------------------------------
     # Snap helpers
     # ------------------------------------------------------------------
+
+    def _drag_end(self, cx, cy, event):
+        """Where pin2 goes for a cursor at (cx, cy): the nearest pin, or — with
+        Shift held — the cursor direction snapped to 15° steps (a pin is used
+        only if it lies on that line).  Returns ((x, y), snapped_pin_or_None)."""
+        if shift_held(event):
+            return constrained_end(self._start, (cx, cy),
+                                   self._canvas.all_pin_positions(), _CAPTURE_MM)
+        nearest = self._nearest_pin(cx, cy)
+        if nearest is not None:
+            return nearest, nearest
+        return (cx, cy), None
 
     def _nearest_pin(self, cx, cy):
         """Return (x, y) of nearest pinhole within the capture distance, else None."""

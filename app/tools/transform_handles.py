@@ -8,9 +8,11 @@ Shows a dashed selection rectangle with:
 Drag a scale handle to resize/scale the selected elements.
   Shift + corner handle = proportional (aspect-ratio-locked) scale.
 Drag the rotation handle to rotate all selected elements around the bbox centre.
-  Shift while rotating = snap to 45° increments.
+  Shift while rotating = snap to 15° increments.
 """
 import math
+
+from app.tools.angle_snap import snap_angle_deg
 from math import cos, sin, radians, degrees, atan2, hypot, copysign
 
 from PySide6.QtCore import Qt, QRectF, QPointF
@@ -232,7 +234,7 @@ class SelectionOverlay(QGraphicsItem):
         cur_ang = atan2(sp.y() - self._cy, sp.x() - self._cx)
         total_deg = degrees(cur_ang - self._start_ang)
         if modifiers & Qt.KeyboardModifier.ShiftModifier:
-            total_deg = round(total_deg / 45.0) * 45.0
+            total_deg = snap_angle_deg(total_deg)
         θ = radians(total_deg)
         c, s = cos(θ), sin(θ)
         cx, cy = self._cx, self._cy
