@@ -7,7 +7,6 @@ from PySide6.QtWidgets import (
 # (tool_name, keyboard_shortcut_label, display_label, implemented)
 TOOL_DEFINITIONS = [
     ("select",       "S",  "Select",        True),
-    ("pan",          "H",  "Pan",           True),
     ("node",         "N",  "Node",          True),
     None,  # separator
     ("trail",        "T",  "Trail",         True),

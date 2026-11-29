@@ -1,6 +1,6 @@
 import math
 
-from PySide6.QtCore import Qt, QPointF, QRectF, Signal
+from PySide6.QtCore import Qt, QEvent, QPointF, QRectF, Signal
 from PySide6.QtGui import QTransform, QPainter, QPen, QColor, QBrush, QUndoStack
 from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsItem
 
@@ -1468,12 +1468,82 @@ class LaceCanvas(QGraphicsView):
 
     # ── Events ────────────────────────────────────────────────────────────────
 
+    def _zoom_at(self, factor, view_pos):
+        """Multiply the zoom by `factor`, keeping the scene point under
+        `view_pos` (viewport pixel coords) fixed on screen."""
+        new_zoom = max(ZOOM_MIN, min(ZOOM_MAX, self._zoom * factor))
+        if new_zoom == self._zoom:
+            return
+        anchor_scene = self.mapToScene(view_pos.toPoint())
+        old = self.transformationAnchor()
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self._zoom = new_zoom
+        self._update_transform()
+        self.setTransformationAnchor(old)
+        # Scroll so the anchor point lands back under the cursor/fingers.
+        drift = self.mapFromScene(anchor_scene) - view_pos.toPoint()
+        h = self.horizontalScrollBar()
+        v = self.verticalScrollBar()
+        h.setValue(h.value() + drift.x())
+        v.setValue(v.value() + drift.y())
+
+    def _scroll_by(self, dx, dy):
+        h = self.horizontalScrollBar()
+        v = self.verticalScrollBar()
+        h.setValue(h.value() - int(round(dx)))
+        v.setValue(v.value() - int(round(dy)))
+
     def wheelEvent(self, event):
-        delta = event.angleDelta().y()
-        if delta > 0:
-            self.zoom_in()
-        elif delta < 0:
-            self.zoom_out()
+        """Standard touchpad/mouse behaviour:
+        - two-finger swipe (touchpad) or mouse wheel  → move around the page
+        - Shift + mouse wheel                         → move sideways
+        - Ctrl + swipe / wheel                        → zoom at the cursor
+        (Pinch-to-zoom arrives separately, see _handle_native_gesture.)"""
+        pos = event.position()
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            dy = event.angleDelta().y()
+            if dy:
+                # 120 units = one mouse-wheel notch = one ZOOM_STEP.
+                self._zoom_at(ZOOM_STEP ** (dy / 120.0), pos)
+            event.accept()
+            return
+        pd = event.pixelDelta()
+        if not pd.isNull():
+            # Touchpad: smooth pixel-precise scrolling.
+            self._scroll_by(pd.x(), pd.y())
+        else:
+            ad = event.angleDelta()
+            dx, dy = ad.x(), ad.y()
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier and dx == 0:
+                dx, dy = dy, 0
+            # One wheel notch (120) scrolls ~ 3 lines' worth.
+            self._scroll_by(dx * 0.5, dy * 0.5)
+        event.accept()
+
+    def _handle_native_gesture(self, event):
+        """Touchpad pinch → zoom around the fingers. Returns True if handled."""
+        if event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
+            pos = self.viewport().mapFromGlobal(event.globalPosition().toPoint())
+            self._zoom_at(1.0 + event.value(), QPointF(pos))
+            event.accept()
+            return True
+        if event.gestureType() == Qt.NativeGestureType.SmartZoomNativeGesture:
+            self.fit_page()
+            event.accept()
+            return True
+        return False
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.NativeGesture:
+            if self._handle_native_gesture(event):
+                return True
+        return super().viewportEvent(event)
+
+    def event(self, event):
+        if event.type() == QEvent.Type.NativeGesture:
+            if self._handle_native_gesture(event):
+                return True
+        return super().event(event)
 
     def mousePressEvent(self, event):
         scene_pos = self.mapToScene(event.position().toPoint())
