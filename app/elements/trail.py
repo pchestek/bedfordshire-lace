@@ -450,17 +450,15 @@ class Trail(LaceElement):
         """Build the two edges with independent per-edge offsets, so a one-sided
         event steps only its own edge while the other runs straight.
 
-        Uses PER-POINT normal offset of the dense centreline — the same math the
-        pin row-walk uses — rather than Shapely's curve-offset on sub-pieces.
-        Curve-offset of a sub-curve that ends mid-trail leaves an end artifact
-        (a stray hook at the split); offsetting each dense point along its local
-        normal has no sub-curve ends, so the continuous edge stays smooth and a
-        width change appears as a single clean connecting segment where the
-        offset jumps.  Edges and pins now match exactly.
+        Offsets the dense centreline piece by piece along each piece's own
+        normal and mitres neighbouring pieces together (`_offset_edge`), rather
+        than Shapely's curve-offset on sub-pieces (which leaves a stray hook at
+        a split) or averaging normals at each point (which throws a spike at a
+        sharp corner).  A width change appears as a single clean connecting
+        segment where the offset jumps.
 
         Returns ([a_polyline], [b_polyline]) — single-piece per edge.
         """
-        import math
         segments, arcs = self._width_segments(dense)
         if not segments or len(dense) < 2:
             return [], []
@@ -471,20 +469,16 @@ class Trail(LaceElement):
                     return oa, ob
             return segments[-1][2], segments[-1][3]
 
-        a_pts, b_pts = [], []
-        n = len(dense)
-        for i in range(n):
-            if i == 0:
-                tx, ty = dense[1][0] - dense[0][0], dense[1][1] - dense[0][1]
-            elif i == n - 1:
-                tx, ty = dense[-1][0] - dense[-2][0], dense[-1][1] - dense[-2][1]
-            else:
-                tx, ty = dense[i+1][0] - dense[i-1][0], dense[i+1][1] - dense[i-1][1]
-            L = math.hypot(tx, ty) or 1.0
-            nx, ny = -ty / L, tx / L          # left normal (matches side 'a')
-            oa, ob = off_at(arcs[i])
-            a_pts.append((dense[i][0] + oa * nx, dense[i][1] + oa * ny))
-            b_pts.append((dense[i][0] - ob * nx, dense[i][1] - ob * ny))
+        # Taper each step over a short run, starting where the step starts.
+        taper = _EVENT_PIN_LEAD * 2.0 * pin_spacing_mm()
+        steps = [seg[0] for seg in segments[1:]]
+        draw = _tapered(off_at, steps, taper)
+        extra = [st + taper * f for st in steps for f in (0.0, 0.25, 0.5, 0.75, 1.0)]
+        pts = _insert_at_arcs([tuple(p) for p in dense], arcs, extra, closed=False)
+        arcs = _polyline_arcs(pts)
+        mids = [draw((arcs[k] + arcs[k + 1]) / 2.0) for k in range(len(pts) - 1)]
+        a_pts = _offset_edge(pts, [m[0] for m in mids], +1, closed=False)
+        b_pts = _offset_edge(pts, [m[1] for m in mids], -1, closed=False)
         return [a_pts], [b_pts]
 
     def _closed_width_fn(self, loop, arcs):
@@ -545,6 +539,12 @@ class Trail(LaceElement):
                     if re_ > r + 1e-9:
                         oa, ob = apply(oa, ob, delta, side)
             return _limit_offsets(oa, ob, pw)
+        # Where the width changes, as arc positions on `loop` (for the taper).
+        # Forward-half steps start at r and run on; backward-half steps are
+        # met travelling the other way, so their taper runs back from r.
+        steps = [((r + s0) % total, +1) for r, _, _ in fwd] + \
+                [((r + s0) % total, -1) for r, _, _ in bwd]
+        self._loop_steps = steps
         return off, near
 
     def _compute_closed_variable(self, dense, segs, half_width, skip_pinholes):
@@ -570,17 +570,31 @@ class Trail(LaceElement):
             return False
         off, near = self._closed_width_fn(loop, arcs)
 
+        # Draw each step as a short taper (pins keep the exact step).
+        taper = _EVENT_PIN_LEAD * 2.0 * pin_spacing_mm()
+        total = arcs[-1]
+        starts = [(a if d > 0 else a - taper) % total for a, d in self._loop_steps]
+
+        def draw(a):
+            for st in starts:
+                rel_ = (a - st) % total
+                if rel_ < taper:
+                    lo = off((st - 1e-6) % total)
+                    hi = off((st + taper + 1e-6) % total)
+                    t = rel_ / taper
+                    return (lo[0] + t * (hi[0] - lo[0]), lo[1] + t * (hi[1] - lo[1]))
+            return off(a % total)
+        extra = [(st + taper * f) % total for st in starts
+                 for f in (0.0, 0.25, 0.5, 0.75, 1.0)]
+        pts = _insert_at_arcs(pts, arcs, extra, closed=True)
+        loop2 = pts + [pts[0]]
+        arcs2 = _polyline_arcs(loop2)
         n = len(pts)
-        a_pts, b_pts = [], []
-        for i in range(n + 1):
-            k = i % n
-            prv, nxt = pts[(k - 1) % n], pts[(k + 1) % n]
-            tx, ty = nxt[0] - prv[0], nxt[1] - prv[1]
-            L = math.hypot(tx, ty) or 1.0
-            nx, ny = -ty / L, tx / L          # left normal (side 'a')
-            oa, ob = off(arcs[i])
-            a_pts.append((loop[i][0] + oa * nx, loop[i][1] + oa * ny))
-            b_pts.append((loop[i][0] - ob * nx, loop[i][1] - ob * ny))
+        mids = [draw((arcs2[k] + arcs2[k + 1]) / 2.0) for k in range(n)]
+        a_pts = _offset_edge(pts, [m[0] for m in mids], +1, closed=True)
+        b_pts = _offset_edge(pts, [m[1] for m in mids], -1, closed=True)
+        if len(a_pts) < 3 or len(b_pts) < 3:
+            return False
         self.left_edge, self.right_edge = [a_pts], [b_pts]
         if skip_pinholes:
             return True
@@ -892,6 +906,225 @@ def _limit_offsets(oa, ob, pw):
     else:
         ob += short
     return oa, ob
+
+
+def _seg_intersect(p1, p2, p3, p4):
+    """Intersection point of segments p1p2 and p3p4, or None."""
+    d1x, d1y = p2[0] - p1[0], p2[1] - p1[1]
+    d2x, d2y = p4[0] - p3[0], p4[1] - p3[1]
+    den = d1x * d2y - d1y * d2x
+    if abs(den) < 1e-12:
+        return None
+    t = ((p3[0] - p1[0]) * d2y - (p3[1] - p1[1]) * d2x) / den
+    u = ((p3[0] - p1[0]) * d1y - (p3[1] - p1[1]) * d1x) / den
+    if 0.0 < t < 1.0 and 0.0 < u < 1.0:
+        return (p1[0] + t * d1x, p1[1] + t * d1y)
+    return None
+
+
+def _remove_edge_loops(poly, window=80):
+    """Trim the small self-crossing loops ("swallowtails") an offset line makes
+    on the inside of a tight bend: where segment i crosses a later segment j
+    (within `window` segments), cut out everything between at the crossing.
+    Vectorised: each segment is tested against the next `window` at once."""
+    pts = list(poly)
+
+    def arrays(pts):
+        P = np.asarray(pts, dtype=float)
+        A, D = P[:-1], P[1:] - P[:-1]
+        # Cumulative absolute turning along the line.  A stretch that turns
+        # through less than half a turn can't cross itself, so most of the
+        # line is skipped without any intersection tests.
+        ang = np.arctan2(D[:, 1], D[:, 0])
+        turn = np.abs((np.diff(ang) + np.pi) % (2 * np.pi) - np.pi)
+        T = np.concatenate(([0.0, 0.0], np.cumsum(turn)))
+        return A, D, T
+
+    A, D, T = arrays(pts)
+    i = 0
+    while i < len(pts) - 3:
+        lo, hi = i + 2, min(len(pts) - 2, i + window) + 1
+        if lo >= hi:
+            break
+        if T[min(hi, len(T) - 1)] - T[i] < np.pi * 0.95:
+            i += 1
+            continue
+        p1, d1 = A[i], D[i]
+        p3, d2 = A[lo:hi], D[lo:hi]
+        den = d1[0] * d2[:, 1] - d1[1] * d2[:, 0]
+        ok = np.abs(den) > 1e-12
+        den = np.where(ok, den, 1.0)
+        wx, wy = p3[:, 0] - p1[0], p3[:, 1] - p1[1]
+        t = (wx * d2[:, 1] - wy * d2[:, 0]) / den
+        u = (wx * d1[1] - wy * d1[0]) / den
+        hits = np.nonzero(ok & (t > 0) & (t < 1) & (u > 0) & (u < 1))[0]
+        if hits.size:
+            k = int(hits[-1])                   # the farthest crossing
+            j = lo + k
+            x = (p1[0] + t[k] * d1[0], p1[1] + t[k] * d1[1])
+            pts = pts[:i + 1] + [x] + pts[j + 1:]
+            A, D, T = arrays(pts)
+        i += 1
+    return pts
+
+
+def _insert_at_arcs(pts, arcs, extra, closed):
+    """Return `pts` with extra points inserted at the given arc positions
+    (interpolated on the segment they fall in).  For a closed loop `pts` has
+    no repeated first point and `arcs` covers the closing segment too."""
+    total = arcs[-1]
+    want = sorted({min(max(a, 0.0), total) for a in extra})
+    n = len(pts)
+    nseg = n if closed else n - 1
+    out = []
+    w = 0
+    for k in range(nseg):
+        a0, a1 = arcs[k], arcs[k + 1]
+        p0, p1 = pts[k], pts[(k + 1) % n]
+        out.append(p0)
+        while w < len(want) and want[w] < a1 - 1e-6:
+            if want[w] > a0 + 1e-6:
+                t = (want[w] - a0) / (a1 - a0)
+                out.append((p0[0] + t * (p1[0] - p0[0]),
+                            p0[1] + t * (p1[1] - p0[1])))
+            w += 1
+    if not closed:
+        out.append(pts[-1])
+    return out
+
+
+def _tapered(off, steps, taper):
+    """Edge offsets with each width step spread over `taper` mm (starting at
+    the step) instead of a sudden jog — for DRAWING the edge line only; pins
+    keep the exact step so each sits at its true width."""
+    if taper <= 0 or not steps:
+        return off
+
+    def g(a):
+        for st in steps:
+            if st <= a < st + taper:
+                lo, hi = off(st - 1e-6), off(st + taper + 1e-6)
+                t = (a - st) / taper
+                return (lo[0] + t * (hi[0] - lo[0]), lo[1] + t * (hi[1] - lo[1]))
+        return off(a)
+    return g
+
+
+def _offset_edge(pts, seg_off, sign, closed, mitre_limit=3.0):
+    """Offset a centreline polyline to one edge, segment by segment.
+
+    pts     — centreline points (closed: WITHOUT the repeated first point).
+    seg_off — offset for each segment (pts[k] → pts[k+1], wrapping if closed).
+    sign    — +1 for edge 'a' (left normal), −1 for edge 'b'.
+
+    Each straight piece is offset along its OWN normal, and neighbours are
+    joined where their offset lines meet (a mitre), so a sharp corner gets a
+    clean corner instead of the spike that averaging the two normals makes.
+    Where the offset changes between two pieces (a narrowing step) the two
+    ends are simply joined.  Very long outside mitres are bevelled (as the
+    constant-width buffer does), and loops on the inside of tight bends are
+    trimmed afterwards."""
+    import math
+    n = len(pts)
+    nseg = n if closed else n - 1
+    lines = []                         # per segment: (P, Q, off) on the edge
+    for k in range(nseg):
+        a, b = pts[k], pts[(k + 1) % n]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        L = math.hypot(dx, dy)
+        if L < 1e-9:
+            continue
+        nx, ny = -dy / L * sign, dx / L * sign
+        o = seg_off[k]
+        lines.append(((a[0] + o * nx, a[1] + o * ny),
+                      (b[0] + o * nx, b[1] + o * ny), o, a, b))
+    if not lines:
+        return []
+
+    def join(l1, l2):
+        """Points joining the end of piece l1 to the start of piece l2.
+
+        The two pieces' edge lines are extended to meet:
+        - inside of a bend (they already overlap): cut both at the crossing;
+        - outside of a bend: a sharp mitre, bevelled if it would be a long
+          spike (as the constant-width buffer does);
+        - a width step at a bend: the same — the wider edge simply runs on
+          until it meets the narrower one, so the corner stays clean;
+        - a width step on a straight run (lines parallel): a short
+          connecting segment between the two ends."""
+        P1, Q1, o1, _, v = l1
+        P2, Q2, o2, _, _ = l2
+        d1x, d1y = Q1[0] - P1[0], Q1[1] - P1[1]
+        d2x, d2y = Q2[0] - P2[0], Q2[1] - P2[1]
+        den = d1x * d2y - d1y * d2x
+        parallel = abs(den) < 0.02 * math.hypot(d1x, d1y) * math.hypot(d2x, d2y)
+        if parallel:
+            # Straight run (or a small change of width within a taper).
+            return [((Q1[0] + P2[0]) / 2.0, (Q1[1] + P2[1]) / 2.0)], 'run'
+        t = ((P2[0] - P1[0]) * d2y - (P2[1] - P1[1]) * d2x) / den
+        X = (P1[0] + t * d1x, P1[1] + t * d1y)
+        if t <= 1.0:
+            return [X], 'inner'        # inside of the bend: trim at the crossing
+        reach = mitre_limit * max(abs(o1), abs(o2), 1e-6)
+        if math.hypot(X[0] - v[0], X[1] - v[1]) > reach:
+            return [Q1, P2], 'bevel'   # too long a spike: bevel
+        return [X], 'mitre'
+
+    anchor = [None]      # (X, direction) after an inside-corner trim
+
+    def extend(out, l1, l2):
+        pts_, kind = join(l1, l2)
+        if kind == 'inner':
+            # The crossing can lie BEHIND points already placed along the
+            # straight run into the corner — drop those so the edge doesn't
+            # overshoot the corner and double back ...
+            X = pts_[0]
+            dx, dy = l1[1][0] - l1[0][0], l1[1][1] - l1[0][1]
+            while len(out) > 1 and \
+                    (out[-1][0] - X[0]) * dx + (out[-1][1] - X[1]) * dy > 1e-9 and \
+                    (out[-1][0] - out[-2][0]) * dx + (out[-1][1] - out[-2][1]) * dy > 0:
+                out.pop()
+            out.append(X)
+            # ... and skip the next points while they still lie behind it.
+            anchor[0] = (X, (l2[1][0] - l2[0][0], l2[1][1] - l2[0][1]))
+            return
+        for p_ in pts_:
+            if anchor[0] is not None:
+                (ax, ay), (ex, ey) = anchor[0]
+                if (p_[0] - ax) * ex + (p_[1] - ay) * ey <= 1e-9:
+                    continue
+                anchor[0] = None
+            out.append(p_)
+
+    out = []
+    if closed:
+        # Start the ring on the straightest joint, so no corner sits at the
+        # seam (the overshoot trim only works between pieces it has walked).
+        def turn(k):
+            (P1, Q1, *_), (P2, Q2, *_) = lines[k - 1], lines[k]
+            d1x, d1y = Q1[0] - P1[0], Q1[1] - P1[1]
+            d2x, d2y = Q2[0] - P2[0], Q2[1] - P2[1]
+            L = (math.hypot(d1x, d1y) * math.hypot(d2x, d2y)) or 1.0
+            return -(d1x * d2x + d1y * d2y) / L       # smaller = straighter
+        k0 = min(range(len(lines)), key=turn)
+        lines = lines[k0:] + lines[:k0]
+        first_join, _ = join(lines[-1], lines[0])
+        out.extend(first_join)
+        for k in range(len(lines) - 1):
+            extend(out, lines[k], lines[k + 1])
+        out.extend(first_join[:1])
+        out = _remove_edge_loops(out)
+        if out and out[0] != out[-1]:
+            out.append(out[0])
+        return out
+    out.append(lines[0][0])
+    for k in range(len(lines) - 1):
+        extend(out, lines[k], lines[k + 1])
+    out.append(lines[-1][1])
+    first, last = out[0], out[-1]
+    out = _remove_edge_loops(out)
+    out[0], out[-1] = first, last      # true trail ends stay put
+    return out
 
 
 # Width steps start this fraction of a pin spacing PAST their event pin, so the
