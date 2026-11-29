@@ -20,7 +20,7 @@ TOOL_DEFINITIONS = [
     None,
     ("pair_flow",    "F",  "Pair\nFlow",    True),
     ("junction",     "M",  "Merge\nSplit",  True),
-    ("start_point",  ".",  "Start\nPoint",  False),
+    ("start_point",  ".",  "Start\nPoint",  True),
 ]
 
 

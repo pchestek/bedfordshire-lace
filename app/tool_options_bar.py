@@ -373,6 +373,7 @@ class ToolOptionsBar(QWidget):
         labels = {
             "pan":       "Pan — drag to scroll the canvas  |  H: hold for temporary pan",
             "bud":       "Bud — click to place a bud centre, then run plaits into it (the ring of pins scales with the plait count)",
+            "start_point": "Start Point — click a trail pin to mark where the lace begins (one per pattern; click it again to remove)  |  on a closed loop the work runs from here down both sides",
             "pair_flow": "Pair Flow — click pin: focus  |  + / =: add pair  |  −: cut pair  |  0 / Del: clear  |  click ▶ marker: flip direction  |  Esc: unfocus",
         }
         self._label.setText(

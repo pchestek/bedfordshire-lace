@@ -37,7 +37,15 @@ if sharp near-doubling cusps on wide closed trails turn up in real patterns.
 
 ---
 
-## 2. 🔴 Closed trails cannot change width (free/width events ignored)
+## 2. 🟡 Closed trails cannot change width (free/width events ignored)
+
+> **Update 2026-11-29 — fixed when the loop has a Start Point.** A closed loop
+> with the pattern's Start Point on it now narrows/widens: it is worked from the
+> start down BOTH sides at once, the halves meeting half-way round
+> (`Trail._closed_width_fn` / `_compute_closed_variable`).  Pins stay at the
+> same places along the loop.  A loop WITHOUT a Start Point still draws at
+> constant width (it has no beginning to count pairs from) — by design.
+> Original notes below.
 
 **Symptom.** Adding a `+N` / `−N` width event to a *closed* trail (or attaching a
 connector that should narrow it) records the event and shows the `±N` label, but

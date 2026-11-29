@@ -20,6 +20,7 @@ from app.tools.cloth_figure_tool import ClothFigureTool
 from app.tools.node_tool import NodeTool
 from app.tools.pair_flow_tool import PairFlowTool
 from app.tools.junction_tool import JunctionTool
+from app.tools.start_point_tool import StartPointTool
 from app.thread_layer_item import ThreadLayerItem
 from app.thread_settings import pin_spacing_mm, pair_width_mm, plait_half_width_mm
 
@@ -103,6 +104,7 @@ class LaceCanvas(QGraphicsView):
         self._cloth_figure_tool = ClothFigureTool(self)
         self._pair_flow_tool = PairFlowTool(self)
         self._junction_tool = JunctionTool(self)
+        self._start_point_tool = StartPointTool(self)
         self._current_tool = self._select_tool
         self._temp_pan_prev = None  # tool active before H-key pan
 
@@ -138,6 +140,13 @@ class LaceCanvas(QGraphicsView):
         from app.trail_pair_count_item import TrailPairCountItem
         self._pair_count_layer = TrailPairCountItem()
         self._scene.addItem(self._pair_count_layer)
+
+        # Start Point: where the lace begins (one per pattern; saved).  On a
+        # closed loop it lets the loop narrow — see recompute_start_anchors.
+        self._start_point = None      # {'x', 'y'} or None
+        from app.start_point_item import StartPointItem
+        self._start_point_layer = StartPointItem()
+        self._scene.addItem(self._start_point_layer)
         self._flash_timer = None      # blink timer for flash_junction
         self._flash_pos = None
         self._flash_count = 0
@@ -218,6 +227,7 @@ class LaceCanvas(QGraphicsView):
             "cloth_figure": self._cloth_figure_tool,
             "pair_flow":  self._pair_flow_tool,
             "junction":   self._junction_tool,
+            "start_point": self._start_point_tool,
         }
         tool = mapping.get(name)
         if tool:
@@ -246,6 +256,8 @@ class LaceCanvas(QGraphicsView):
             return "pair_flow"
         if self._current_tool is self._junction_tool:
             return "junction"
+        if self._current_tool is self._start_point_tool:
+            return "start_point"
         return "select"
 
     def add_element(self, element, item):
@@ -304,6 +316,8 @@ class LaceCanvas(QGraphicsView):
         self._warning_layer.set_warnings([])
         self._junction_markers.clear()
         self._marker_layer.set_markers([])
+        self._start_point = None
+        self._start_point_layer.set_point(None)
         self._pair_count_layer.set_labels([])
         self._undo_stack.clear()
 
@@ -419,6 +433,7 @@ class LaceCanvas(QGraphicsView):
             'thread': t.to_dict() if t else None,
             'elements': [item.get_state() for _, item in self._elements],
             'junctions': [dict(m) for m in self._junction_markers],
+            'start_point': dict(self._start_point) if self._start_point else None,
         }
 
     def load_document(self, data: dict):
@@ -499,8 +514,14 @@ class LaceCanvas(QGraphicsView):
             for m in data.get('junctions', [])
         ]
         self._marker_layer.set_markers(self._junction_markers)
+        sp = data.get('start_point')
+        self._start_point = ({'x': float(sp['x']), 'y': float(sp['y'])}
+                             if sp else None)
+        self._start_point_layer.set_point(self._start_point)
+        attach = self.snapshot_connector_attachments()
+        self.recompute_start_anchors()
         self.recompute_merge_pairs()
-        self.recompute_connector_widths()
+        self.recompute_connector_widths(attach)
         self.recompute_merge_geometry()
         self.recompute_crossings()
         self.recompute_windmills()
@@ -555,9 +576,10 @@ class LaceCanvas(QGraphicsView):
             self._on_undo_redo()
 
     # Connector end keys: which state fields are pin positions, per type.
+    # Keyed by element.element_type (NOT the saved 'type', which is 'leaf'/'rect').
     _CONNECTOR_END_KEYS = {'plait': ('start', 'end'),
-                           'leaf': ('pin1', 'pin2'),
-                           'rect': ('pin1', 'pin2')}
+                           'leaf_tally': ('pin1', 'pin2'),
+                           'rect_tally': ('pin1', 'pin2')}
 
     def _snapshot_pin_attachments(self, tol):
         """Record every connector end / free event that sits on a trail pin.
@@ -705,6 +727,66 @@ class LaceCanvas(QGraphicsView):
 
     def junction_tool(self):
         return self._junction_tool
+
+    def start_point_tool(self):
+        return self._start_point_tool
+
+    # ── Start Point ───────────────────────────────────────────────────────────
+
+    def start_point(self):
+        return self._start_point
+
+    def set_start_point(self, pt):
+        """Set ({'x','y'}) or remove (None) the Start Point.  Derived geometry is
+        refreshed by _on_undo_redo, which the undo command triggers."""
+        self._start_point = ({'x': float(pt['x']), 'y': float(pt['y'])}
+                             if pt else None)
+        self._start_point_layer.set_point(self._start_point)
+
+    def snapshot_connector_attachments(self):
+        """Which trail pin each connector end sits on — taken BEFORE any trail
+        geometry is rebuilt, so recompute_connector_widths can keep the ends
+        on their pins."""
+        # Half a pin spacing: an end that close to a pin is attached to it
+        # (attachment detection itself allows 3 mm); same-side pins are a full
+        # spacing apart, so the nearest pin is unambiguous.
+        recs = [r for r in self._snapshot_pin_attachments(tol=0.5 * pin_spacing_mm())
+                if r['kind'] in ('end', 'follow')]
+        from app.elements.trail import Trail
+        for r in recs:
+            t = r.get('trail')
+            if t is not None:
+                r['was_narrowing'] = t.varies_width()
+        return recs
+
+    def recompute_start_anchors(self):
+        """Hand the Start Point to the closed loop it sits on (if any), so that
+        loop can narrow/widen.  A loop whose anchor changes is recomputed here;
+        loops with connector events are recomputed again by
+        recompute_connector_widths anyway."""
+        import math
+        from app.elements.trail import Trail
+        sp = self._start_point
+        owner = None
+        if sp is not None:
+            best = None
+            for elem, _ in self._elements:
+                if not isinstance(elem, Trail) or not elem.closed:
+                    continue
+                reach = elem.half_width + pin_spacing_mm()
+                for x, y in elem.centerline:
+                    d = math.hypot(x - sp['x'], y - sp['y'])
+                    if d <= reach and (best is None or d < best):
+                        best, owner = d, elem
+        for elem, item in self._elements:
+            if not isinstance(elem, Trail):
+                continue
+            new = (sp['x'], sp['y']) if elem is owner else None
+            if getattr(elem, 'start_anchor', None) != new:
+                elem.start_anchor = new
+                if elem.closed:
+                    elem.compute_geometry()
+                    item.update_data(elem)
 
     # ── Merge/split junction markers (Phase C M2) ─────────────────────────────
 
@@ -1041,8 +1123,10 @@ class LaceCanvas(QGraphicsView):
 
     def _on_undo_redo(self):
         """Rebuild tool handles + derived state after any undo/redo."""
+        attach = self.snapshot_connector_attachments()
+        self.recompute_start_anchors()
         self.recompute_merge_pairs()
-        self.recompute_connector_widths()
+        self.recompute_connector_widths(attach)
         self.recompute_merge_geometry()
         self.recompute_crossings()
         self.recompute_windmills()
@@ -1058,19 +1142,41 @@ class LaceCanvas(QGraphicsView):
 
     # ── Auto-narrow (derived state) ───────────────────────────────────────────
 
-    def recompute_connector_widths(self):
+    def recompute_connector_widths(self, attach=None):
         """Re-derive each trail's implicit width events from connector
         attachments and recompute the affected trails' geometry (auto-narrow,
-        Phase C Step 2).
+        Phase C Step 2), keeping attached tally/plait ends ON their pins.
 
-        Deterministic single pass: clear implicit events and recompute every
-        trail at full width, detect mid-edge attachments against those pins,
-        then set the implicit events and recompute only the trails that have
-        any.  Closed trails ignore width events (known issue #2), so they
-        recolour but do not narrow.
+        1. Note which trail pin (side + position along the trail) every
+           connector end / manual event sits on — full-width or narrowed.
+        2. Clear implicit events, recompute every trail at full width and put
+           the attached ends back on their full-width pins, so attachment
+           detection is exact however far an edge had narrowed.
+        3. Detect mid-edge attachments, set the implicit events, recompute the
+           trails that have any.
+        4. Move attached ends onto the (possibly narrowed) pin at the same
+           place — so where a trail narrows, the tallies/plaits on that edge
+           follow it in.  Pins along a trail keep their positions, only their
+           offset changes, so (side, arc) finds the same pin in every layout.
+
+        Closed loops narrow only when the Start Point is on them.
         """
         from app.elements.trail import Trail
         from app.thread_tracer import connector_trail_events
+
+        if attach is None:
+            attach = self.snapshot_connector_attachments()
+
+        def narrowing_only(recs):
+            """Keep ends on trails that narrow/widen (now or before this
+            recompute) — elsewhere the pins don't move, so leave ends alone
+            rather than nudging slightly-off ends on every load."""
+            keep = [r for r in recs if r['kind'] == 'end'
+                    and (r.get('was_narrowing') or r['trail'].varies_width())]
+            leaders = {r['old'] for r in keep}
+            keep += [r for r in recs if r['kind'] == 'follow'
+                     and r['leader'] in leaders]
+            return keep
 
         trail_items = {}
         for elem, item in self._elements:
@@ -1079,14 +1185,21 @@ class LaceCanvas(QGraphicsView):
                 if elem.implicit_events:
                     elem.implicit_events = []
                     elem.compute_geometry()
+                    item.update_data(elem)
+        if attach:
+            self._reattach_pins(narrowing_only(attach))
 
         events_by_trail = connector_trail_events(list(self._elements))
+        changed = False
         for tid, (elem, item) in trail_items.items():
             ev = events_by_trail.get(tid, [])
             if ev:
                 elem.implicit_events = ev
                 elem.compute_geometry()
                 item.update_data(elem)
+                changed = True
+        if attach and changed:
+            self._reattach_pins(narrowing_only(attach))
 
     # ── Crossings (derived state) ─────────────────────────────────────────────
 
@@ -1586,6 +1699,8 @@ class LaceCanvas(QGraphicsView):
             self.set_tool_by_name("pair_flow")
         elif key == Qt.Key.Key_M and not event.isAutoRepeat():
             self.set_tool_by_name("junction")
+        elif key == Qt.Key.Key_Period and not event.isAutoRepeat():
+            self.set_tool_by_name("start_point")
         elif key == Qt.Key.Key_H and not event.isAutoRepeat():
             if self._current_tool is not self._pan_tool:
                 self._temp_pan_prev = self._current_tool

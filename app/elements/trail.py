@@ -67,6 +67,12 @@ class Trail(LaceElement):
         self.half_width    = 0.0
         self.pin_positions = []
         self.free_events   = []  # see class docstring; Stage 12 free adds/cuts
+        # Start Point anchor (closed loops only): the pattern's start point when
+        # it sits on this loop, else None.  DERIVED — set by
+        # canvas.recompute_start_anchors(), not saved on the trail.  It gives a
+        # loop a beginning, so width events can be resolved: the work runs from
+        # here down BOTH sides at once and the two halves meet half-way round.
+        self.start_anchor  = None
         # Phase C auto-narrow (Step 2): width events DERIVED from connector
         # attachments — a mid-edge plait/tally that takes pairs out cuts the
         # trail (narrows), one that delivers pairs adds (widens).  Not
@@ -111,6 +117,12 @@ class Trail(LaceElement):
         implicit ones derived from connector attachments (auto-narrow).  Used for
         width/pin computation only — user-edit and save paths use free_events."""
         return list(self.free_events) + list(getattr(self, 'implicit_events', []))
+
+    def varies_width(self):
+        """True if this trail actually draws a changing width: it has width
+        events and is open, or is a closed loop with the Start Point on it."""
+        return bool(self._geometry_events()) and \
+            (not self.closed or self.start_anchor is not None)
 
     def pair_count_points(self):
         """Points for the on-canvas pair-count labels: `[(x, y, count)]`.
@@ -197,9 +209,17 @@ class Trail(LaceElement):
         half_width = passive_half_width(self.effective_starting_pairs())
         self.half_width = half_width
 
-        if self.closed:
-            # Variable width inside a closed-loop trail is not handled yet —
-            # ignore free events for closed trails for now (Phase A scope).
+        if self.closed and self.start_anchor is not None \
+                and self._geometry_events():
+            # Closed loop with a Start Point: variable width, worked from the
+            # start down both sides (see _compute_closed_variable).
+            if self._compute_closed_variable(dense, segs, half_width,
+                                             skip_pinholes):
+                return
+            self._compute_closed_edges(dense, half_width)   # fallback
+        elif self.closed:
+            # Closed loop without a Start Point: no beginning to count pairs
+            # from, so width events can't be placed — constant width.
             self._compute_closed_edges(dense, half_width)
         elif not self._geometry_events():
             # Open trail with no events — single offset on each side.
@@ -390,9 +410,14 @@ class Trail(LaceElement):
             return [], arcs
 
         # Resolve each event to (arc, signed pair delta, side).
+        # The pin AT an event keeps the width from before it (pairs leave or
+        # join there); the step starts just past it.  Without the small lead,
+        # rounding in the pin's arc position can put that pin a hair past the
+        # event and narrow it too, stranding the attached plait/tally end.
+        lead = _EVENT_PIN_LEAD * pin_spacing_mm()
         events = []
         for e in self._geometry_events():
-            arc = _nearest_arc(dense, arcs, (e['x'], e['y']))
+            arc = min(total, _nearest_arc(dense, arcs, (e['x'], e['y'])) + lead)
             delta = -e['count'] if e['is_cut'] else e['count']
             events.append((arc, delta, e.get('side')))
         events.sort(key=lambda x: x[0])
@@ -401,23 +426,24 @@ class Trail(LaceElement):
         # Baseline symmetric offset for the starting pair count (passives only).
         base = (max(1, self.effective_starting_pairs() - 1) * pw) / 2.0
         oa = ob = base
-        min_off = pw * 0.5   # never let an edge collapse past ~1 pair
 
+        # Accumulate the true offsets and limit only what is drawn, so a cut
+        # that hits the limit followed by an add lands back at the right width.
         segments = []
         cur_arc = 0.0
         for arc, delta, side in events:
             if arc > cur_arc + 1e-9:
-                segments.append((cur_arc, arc, oa, ob))
+                segments.append((cur_arc, arc) + _limit_offsets(oa, ob, pw))
             if side == 'a':
-                oa = max(min_off, oa + delta * pw)
+                oa += delta * pw
             elif side == 'b':
-                ob = max(min_off, ob + delta * pw)
+                ob += delta * pw
             else:                                   # symmetric (manual event)
-                oa = max(min_off, oa + delta * pw / 2.0)
-                ob = max(min_off, ob + delta * pw / 2.0)
+                oa += delta * pw / 2.0
+                ob += delta * pw / 2.0
             cur_arc = arc
         if cur_arc < total - 1e-9:
-            segments.append((cur_arc, total, oa, ob))
+            segments.append((cur_arc, total) + _limit_offsets(oa, ob, pw))
         return segments, arcs
 
     def _compute_variable_width_edges(self, dense):
@@ -460,6 +486,117 @@ class Trail(LaceElement):
             a_pts.append((dense[i][0] + oa * nx, dense[i][1] + oa * ny))
             b_pts.append((dense[i][0] - ob * nx, dense[i][1] - ob * ny))
         return [a_pts], [b_pts]
+
+    def _closed_width_fn(self, loop, arcs):
+        """Per-edge offsets around a closed loop worked from its Start Point.
+
+        `loop` is the loop's closed centreline (first point repeated at the
+        end), `arcs` its cumulative arc lengths (total L).  Positions are
+        measured from the start point s0: r = (arc - s0) mod L.  The work runs
+        from the start down BOTH sides at once and the halves meet at r = L/2:
+          - forward half  (r ≤ L/2): an event at r_e changes the width for
+            r > r_e;
+          - backward half (r > L/2): travelling the other way, an event at r_e
+            changes the width for r < r_e.
+        The pin AT an event keeps the width from before it, as on open trails.
+        Returns (off(arc) -> (offset_a, offset_b), near)."""
+        total = arcs[-1]
+        half = total / 2.0
+        near = _NearestArc(loop, arcs)
+        s0 = near(self.start_anchor)
+
+        def rel(arc):
+            r = (arc - s0) % total
+            # A point within a hair of the start counts as the start itself.
+            return 0.0 if total - r < 1e-6 else r
+
+        lead = _EVENT_PIN_LEAD * pin_spacing_mm()   # see _width_segments
+        fwd, bwd = [], []
+        for e in self._geometry_events():
+            r = rel(near((e['x'], e['y'])))
+            delta = -e['count'] if e['is_cut'] else e['count']
+            if r <= half:
+                fwd.append((r + lead, delta, e.get('side')))
+            else:
+                bwd.append((r - lead, delta, e.get('side')))
+        fwd.sort()
+        bwd.sort(reverse=True)
+        pw = pair_width_mm()
+        base = (max(1, self.effective_starting_pairs() - 1) * pw) / 2.0
+
+        # Accumulate the true offsets and clamp only the result, so a cut that
+        # hits the minimum and a later add land back at the right width.
+        def apply(oa, ob, delta, side):
+            if side == 'a':
+                return oa + delta * pw, ob
+            if side == 'b':
+                return oa, ob + delta * pw
+            return oa + delta * pw / 2.0, ob + delta * pw / 2.0
+
+        def off(arc):
+            r = rel(arc)
+            oa = ob = base
+            if r <= half:
+                for re_, delta, side in fwd:
+                    if re_ < r - 1e-9:
+                        oa, ob = apply(oa, ob, delta, side)
+            else:
+                for re_, delta, side in bwd:
+                    if re_ > r + 1e-9:
+                        oa, ob = apply(oa, ob, delta, side)
+            return _limit_offsets(oa, ob, pw)
+        return off, near
+
+    def _compute_closed_variable(self, dense, segs, half_width, skip_pinholes):
+        """Variable-width closed loop, worked from its Start Point.
+
+        Offsets every centreline point along its local normal by the width from
+        `_closed_width_fn` (same per-point method as open variable-width
+        trails, so edges and pins match), and runs the SAME pin row-walk as an
+        ordinary closed loop with a side-aware width — so the pins stay exactly
+        where they were along the loop (plaits/tallies stay attached); only the
+        narrowed spans move inward.
+        Returns False if it can't (degenerate input) so the caller falls back."""
+        import math
+        pts = [tuple(p) for p in dense]
+        if len(pts) > 2 and math.hypot(pts[0][0] - pts[-1][0],
+                                       pts[0][1] - pts[-1][1]) < 1e-6:
+            pts = pts[:-1]                    # drop the repeated closing point
+        if len(pts) < 3:
+            return False
+        loop = pts + [pts[0]]
+        arcs = _polyline_arcs(loop)
+        if not arcs or arcs[-1] <= 0.0:
+            return False
+        off, near = self._closed_width_fn(loop, arcs)
+
+        n = len(pts)
+        a_pts, b_pts = [], []
+        for i in range(n + 1):
+            k = i % n
+            prv, nxt = pts[(k - 1) % n], pts[(k + 1) % n]
+            tx, ty = nxt[0] - prv[0], nxt[1] - prv[1]
+            L = math.hypot(tx, ty) or 1.0
+            nx, ny = -ty / L, tx / L          # left normal (side 'a')
+            oa, ob = off(arcs[i])
+            a_pts.append((loop[i][0] + oa * nx, loop[i][1] + oa * ny))
+            b_pts.append((loop[i][0] - ob * nx, loop[i][1] - ob * ny))
+        self.left_edge, self.right_edge = [a_pts], [b_pts]
+        if skip_pinholes:
+            return True
+
+        def offset_fn(x, y, side):
+            oa, ob = off(near((x, y)))
+            if side == 'a':
+                return oa
+            if side == 'b':
+                return ob
+            return (oa + ob) / 2.0
+
+        self.pin_positions, self.worker_order = trail_edge_pinholes(
+            a_pts, b_pts, pin_spacing_mm(), segs, half_width,
+            cusps=self.cusps, closed=True, half_width_fn=offset_fn)
+        return True
 
     def _compute_closed_edges(self, dense, half_width):
         """
@@ -734,6 +871,32 @@ def _make_path(points):
     for x, y in points[1:]:
         path.lineTo(x, y)
     return path
+
+
+def _limit_offsets(oa, ob, pw):
+    """Limit a pair of edge offsets (centreline → edge 'a' / edge 'b').
+
+    One-sided narrowing moves only the edge the pairs leave from, so that edge
+    may reach — or cross — the drawn centreline: a 5-pair trail losing 2 pairs
+    from one side puts that edge exactly ON the centreline (2 passives wide,
+    the other edge straight).  The only limit is the TOTAL width: never less
+    than 1 passive.  If a cut would go below that, the edge(s) that moved in
+    the most are held back."""
+    total = oa + ob
+    if total >= pw:
+        return oa, ob
+    short = pw - total
+    # Give the shortfall back to the narrower side first.
+    if oa <= ob:
+        oa += short
+    else:
+        ob += short
+    return oa, ob
+
+
+# Width steps start this fraction of a pin spacing PAST their event pin, so the
+# event pin itself always keeps the width from before the step.
+_EVENT_PIN_LEAD = 0.25
 
 
 def _polyline_arcs(polyline):

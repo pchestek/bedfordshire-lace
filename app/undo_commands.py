@@ -141,6 +141,24 @@ class ToggleJunctionMarkerCommand(QUndoCommand):
         self._do(not self._add)
 
 
+class SetStartPointCommand(QUndoCommand):
+    """Place, move or remove the pattern's Start Point ({'x','y'} or None)."""
+
+    def __init__(self, canvas, old, new):
+        text = "Remove start point" if new is None else (
+            "Place start point" if old is None else "Move start point")
+        super().__init__(text)
+        self._canvas = canvas
+        self._old = dict(old) if old else None
+        self._new = dict(new) if new else None
+
+    def redo(self):
+        self._canvas.set_start_point(self._new)
+
+    def undo(self):
+        self._canvas.set_start_point(self._old)
+
+
 class SetThreadCommand(QUndoCommand):
     """Change the pattern's thread (and so its pin spacing / pair width).
 
