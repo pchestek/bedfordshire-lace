@@ -1,7 +1,7 @@
 """Node tool — edit trail waypoints after placement."""
 import math
 
-from PySide6.QtCore import Qt, QRectF, QPointF
+from PySide6.QtCore import Qt, QRectF, QPointF, QTimer
 from PySide6.QtGui import QPen, QBrush, QColor, QPainterPath
 from PySide6.QtWidgets import QGraphicsItem
 
@@ -93,6 +93,15 @@ class NodeTool(BaseTool):
         self._drag_scene_start: QPointF | None = None
         self._drag_start_wp: tuple | None = None
         self._drag_before_states = None  # captured at drag start
+        # Drag coalescing: the pen sends far more move events than a trail
+        # can be recomputed for.  Each move only records the latest target;
+        # one recompute runs when the event queue is idle, using whatever the
+        # newest position is by then.  Keeps the drag in step with the pen.
+        self._pending_pos = None
+        self._flush_timer = QTimer()
+        self._flush_timer.setSingleShot(True)
+        self._flush_timer.setInterval(0)
+        self._flush_timer.timeout.connect(self._flush_drag)
 
     # ------------------------------------------------------------------
     # Tool lifecycle
@@ -158,12 +167,27 @@ class NodeTool(BaseTool):
         dy = scene_pos.y() - self._drag_scene_start.y()
         ox, oy = self._drag_start_wp
         new_x, new_y = ox + dx, oy + dy
+        # The handle follows the pen at once (cheap); the trail catches up.
+        self._drag_handle.setPos(new_x, new_y)
+        self._pending_pos = (new_x, new_y)
+        if not self._flush_timer.isActive():
+            self._flush_timer.start()
+
+    def _flush_drag(self):
+        """Apply the newest pending drag position (one trail recompute)."""
         h = self._drag_handle
-        h._trail.waypoints[h._wp_idx] = (new_x, new_y)
+        pos = self._pending_pos
+        self._pending_pos = None
+        if h is None or pos is None:
+            return
+        h._trail.waypoints[h._wp_idx] = pos
         self._recompute_item(h._trail_item)
-        h.setPos(new_x, new_y)
 
     def mouse_release(self, scene_pos, event):
+        if self._drag_handle is not None:
+            self.mouse_move(scene_pos, event)     # land exactly at release point
+            self._flush_timer.stop()
+            self._flush_drag()
         if self._drag_handle is not None and self._drag_before_states is not None:
             self._push_changes_since(self._drag_before_states, "Move waypoint")
         self._drag_before_states = None
@@ -418,6 +442,8 @@ class NodeTool(BaseTool):
             self._canvas.undo_stack().push(EditElementsCommand(changes, description))
 
     def _end_drag(self):
+        self._flush_timer.stop()
+        self._pending_pos      = None
         self._drag_handle      = None
         self._drag_scene_start = None
         self._drag_start_wp    = None

@@ -1,6 +1,8 @@
 """Trail element — data model and Qt graphics item."""
 import uuid
 
+import numpy as np
+
 from PySide6.QtCore import QRectF, QPointF, Qt
 from PySide6.QtGui import QPen, QBrush, QColor, QFont, QPainterPath, QPainterPathStroker
 from PySide6.QtWidgets import QGraphicsItem
@@ -223,8 +225,10 @@ class Trail(LaceElement):
                 # narrowing — the attaching edge steps, the other runs straight.
                 segments, arcs = self._width_segments(dense)
 
-                def offset_fn(x, y, side, _arcs=arcs, _seg=segments):
-                    a = _nearest_arc(dense, _arcs, (x, y))
+                _near = _NearestArc(dense, arcs)
+
+                def offset_fn(x, y, side, _near=_near, _seg=segments):
+                    a = _near((x, y))
                     oa, ob = (_seg[-1][2], _seg[-1][3]) if _seg else \
                              (half_width, half_width)
                     for s, e, sa, sb in _seg:
@@ -795,28 +799,49 @@ def _apply_merge_reshape(dense, reshape):
     return out
 
 
+class _NearestArc:
+    """Fast repeated "closest arc-length position on a polyline" lookups.
+
+    Pre-computes the segment arrays once (numpy), so each query is a single
+    vectorised pass instead of a Python loop over every segment.  Gives the
+    same answer as the original loop: the first segment with the smallest
+    distance wins; zero-length segments are skipped."""
+
+    def __init__(self, polyline, arcs):
+        self._n = len(polyline)
+        if self._n < 2:
+            return
+        P = np.asarray(polyline, dtype=float)
+        self._ax = P[:-1, 0]
+        self._ay = P[:-1, 1]
+        self._dx = P[1:, 0] - self._ax
+        self._dy = P[1:, 1] - self._ay
+        seg_sq = self._dx * self._dx + self._dy * self._dy
+        self._valid = seg_sq >= 1e-12
+        self._seg_sq = np.where(self._valid, seg_sq, 1.0)
+        A = np.asarray(arcs, dtype=float)
+        self._a0 = A[:-1]
+        self._da = A[1:] - A[:-1]
+
+    def __call__(self, target):
+        if self._n < 2:
+            return 0.0
+        tx, ty = target
+        t = ((tx - self._ax) * self._dx + (ty - self._ay) * self._dy) / self._seg_sq
+        np.clip(t, 0.0, 1.0, out=t)
+        px = self._ax + t * self._dx
+        py = self._ay + t * self._dy
+        d2 = (tx - px) ** 2 + (ty - py) ** 2
+        d2 = np.where(self._valid & ~np.isnan(d2), d2, np.inf)
+        i = int(np.argmin(d2))
+        if not np.isfinite(d2[i]):
+            return 0.0
+        return float(self._a0[i] + t[i] * self._da[i])
+
+
 def _nearest_arc(polyline, arcs, target):
     """Arc-length position on *polyline* closest to *target* (x, y)."""
-    if len(polyline) < 2:
-        return 0.0
-    tx, ty = target
-    best_d2 = float('inf')
-    best_arc = 0.0
-    for i in range(len(polyline) - 1):
-        ax, ay = polyline[i]
-        bx, by = polyline[i + 1]
-        dx, dy = bx - ax, by - ay
-        seg_sq = dx * dx + dy * dy
-        if seg_sq < 1e-12:
-            continue
-        t = max(0.0, min(1.0, ((tx - ax) * dx + (ty - ay) * dy) / seg_sq))
-        px = ax + t * dx
-        py = ay + t * dy
-        d2 = (tx - px) ** 2 + (ty - py) ** 2
-        if d2 < best_d2:
-            best_d2 = d2
-            best_arc = arcs[i] + t * (arcs[i + 1] - arcs[i])
-    return best_arc
+    return _NearestArc(polyline, arcs)(target)
 
 
 def _arc_length_pinholes(polyline, spacing_mm, side):
