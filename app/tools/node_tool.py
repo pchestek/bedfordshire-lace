@@ -9,6 +9,9 @@ from app.tools.base_tool import BaseTool
 from app.constants import SELECTION_COLOR
 
 _HANDLE_HALF = 1.5   # handle half-size in mm; each handle is 3 mm × 3 mm total
+_END_R = 1.3         # radius of a tally/plait end handle (mm)
+_END_GROUP_MM = 0.05 # ends this close together form one junction handle
+_END_SNAP_MM = 1.5   # dropping a junction this close to a pin snaps onto it
 
 
 def _pt_seg_dist(px, py, ax, ay, bx, by):
@@ -75,6 +78,37 @@ class NodeHandle(QGraphicsItem):
         self.update()
 
 
+class EndHandle(QGraphicsItem):
+    """Round handle at a point where tally/plait ends meet (or a single free
+    end).  Dragging it moves every end at that point together; each piece's
+    other end stays where it is."""
+
+    def __init__(self, members, x, y):
+        super().__init__()
+        self.members = members          # [(item, state_key)]
+        self.setZValue(11)
+        self.setPos(x, y)
+
+    def boundingRect(self) -> QRectF:
+        r = _END_R + 0.3
+        return QRectF(-r, -r, 2 * r, 2 * r)
+
+    def shape(self):
+        path = QPainterPath()
+        path.addEllipse(QPointF(0, 0), _END_R, _END_R)
+        return path
+
+    def paint(self, painter, option, widget=None):
+        pen = QPen(QColor("#d07020"))
+        pen.setWidthF(0.3)
+        painter.setPen(pen)
+        painter.setBrush(QBrush(QColor(255, 255, 255, 200)))
+        painter.drawEllipse(QPointF(0, 0), _END_R, _END_R)
+        painter.setBrush(QBrush(QColor("#d07020")))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QPointF(0, 0), 0.35, 0.35)
+
+
 class NodeTool(BaseTool):
     """
     Edit trail waypoints.
@@ -93,6 +127,11 @@ class NodeTool(BaseTool):
         self._drag_scene_start: QPointF | None = None
         self._drag_start_wp: tuple | None = None
         self._drag_before_states = None  # captured at drag start
+        # Junction (tally/plait end) dragging
+        self._end_handles: list = []
+        self._jdrag = None               # EndHandle being dragged
+        self._jstart = None           # (x, y) of the junction at drag start
+        self._end_snap_ring = None
         # Drag coalescing: the pen sends far more move events than a trail
         # can be recomputed for.  Each move only records the latest target;
         # one recompute runs when the event queue is idle, using whatever the
@@ -113,10 +152,20 @@ class NodeTool(BaseTool):
         self._build_handles()
 
     def deactivate(self):
+        if self._jdrag is not None:          # switched tool mid-drag: undo it
+            self._move_end_group(self._jdrag, *self._jstart)
+            self._show_end_snap(None)
+            self._jdrag = None
+            self._drag_before_states = None
         self._end_drag()
         self._remove_handles()
 
     def cancel(self):
+        if self._jdrag is not None:
+            self._move_end_group(self._jdrag, *self._jstart)
+            self._show_end_snap(None)
+            self._jdrag = None
+            self._drag_before_states = None
         self._end_drag()
         for h in self._handles:
             h.setSelected(False)
@@ -127,6 +176,14 @@ class NodeTool(BaseTool):
 
     def mouse_press(self, scene_pos, event):
         if event.button() != Qt.MouseButton.LeftButton:
+            return
+
+        eh = self._end_handle_at(scene_pos)
+        if eh is not None and not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+            self._drag_before_states = self._capture_all_states()
+            self._jdrag = eh
+            self._jstart = (eh.pos().x(), eh.pos().y())
+            self._drag_scene_start = QPointF(scene_pos)
             return
 
         handle = self._handle_at(scene_pos)
@@ -161,6 +218,12 @@ class NodeTool(BaseTool):
         self._canvas.scene().clearSelection()
 
     def mouse_move(self, scene_pos, event):
+        if self._jdrag is not None:
+            x = self._jstart[0] + scene_pos.x() - self._drag_scene_start.x()
+            y = self._jstart[1] + scene_pos.y() - self._drag_scene_start.y()
+            self._move_end_group(self._jdrag, x, y)
+            self._show_end_snap(self._end_snap_target(self._jdrag, x, y))
+            return
         if self._drag_handle is None:
             return
         dx = scene_pos.x() - self._drag_scene_start.x()
@@ -184,6 +247,19 @@ class NodeTool(BaseTool):
         self._recompute_item(h._trail_item)
 
     def mouse_release(self, scene_pos, event):
+        if self._jdrag is not None:
+            h = self._jdrag
+            x, y = h.pos().x(), h.pos().y()
+            snap = self._end_snap_target(h, x, y)
+            if snap is not None:
+                self._move_end_group(h, *snap)
+            self._show_end_snap(None)
+            before = self._drag_before_states
+            self._jdrag = None
+            self._drag_before_states = None
+            if before is not None:
+                self._push_changes_since(before, "Move junction")
+            return
         if self._drag_handle is not None:
             self.mouse_move(scene_pos, event)     # land exactly at release point
             self._flush_timer.stop()
@@ -212,6 +288,7 @@ class NodeTool(BaseTool):
     # ------------------------------------------------------------------
 
     def _build_handles(self):
+        self._build_end_handles()
         from app.elements.cloth_figure import ClothFigure
         for trail, trail_item in self._canvas.trails():
             for i in range(len(trail.waypoints)):
@@ -231,6 +308,76 @@ class NodeTool(BaseTool):
         for h in self._handles:
             self._canvas.scene().removeItem(h)
         self._handles.clear()
+        for h in self._end_handles:
+            self._canvas.scene().removeItem(h)
+        self._end_handles.clear()
+
+    def _build_end_handles(self):
+        """One EndHandle per point where tally/plait ends sit."""
+        groups = []                      # [[x, y, members]]
+        keys = self._canvas._CONNECTOR_END_KEYS
+        for elem, item in self._canvas._elements:
+            ks = keys.get(getattr(elem, 'element_type', None))
+            if not ks:
+                continue
+            st = item.get_state()
+            for k in ks:
+                x, y = st[k]
+                for g in groups:
+                    if math.hypot(g[0] - x, g[1] - y) <= _END_GROUP_MM:
+                        g[2].append((item, k))
+                        break
+                else:
+                    groups.append([float(x), float(y), [(item, k)]])
+        for x, y, members in groups:
+            h = EndHandle(members, x, y)
+            self._canvas.scene().addItem(h)
+            self._end_handles.append(h)
+
+    def _end_handle_at(self, scene_pos):
+        items = self._canvas.scene().items(
+            scene_pos, Qt.ItemSelectionMode.IntersectsItemShape,
+            Qt.SortOrder.DescendingOrder, self._canvas.transform())
+        for item in items:
+            if isinstance(item, EndHandle):
+                return item
+        return None
+
+    def _move_end_group(self, h, x, y):
+        for item, k in h.members:
+            st = item.get_state()
+            st[k] = (x, y)
+            item.set_state(st)
+        h.setPos(x, y)
+
+    def _end_snap_target(self, h, x, y):
+        """Nearest pin (not one of the dragged ends) within _END_SNAP_MM."""
+        best, best_d = None, _END_SNAP_MM
+        for px, py in self._canvas.all_pin_positions():
+            if math.hypot(px - h.pos().x(), py - h.pos().y()) < 1e-6:
+                continue                 # the dragged ends' own pin
+            d = math.hypot(px - x, py - y)
+            if d < best_d:
+                best_d, best = d, (px, py)
+        return best
+
+    def _show_end_snap(self, pt):
+        from PySide6.QtWidgets import QGraphicsEllipseItem
+        if pt is None:
+            if self._end_snap_ring is not None:
+                self._canvas.scene().removeItem(self._end_snap_ring)
+                self._end_snap_ring = None
+            return
+        r = 1.6
+        if self._end_snap_ring is None:
+            pen = QPen(QColor("#d07020"))
+            pen.setCosmetic(True)
+            pen.setWidth(2)
+            self._end_snap_ring = QGraphicsEllipseItem()
+            self._end_snap_ring.setPen(pen)
+            self._end_snap_ring.setZValue(60)
+            self._canvas.scene().addItem(self._end_snap_ring)
+        self._end_snap_ring.setRect(pt[0] - r, pt[1] - r, 2 * r, 2 * r)
 
     def _rebuild_handles_for(self, item):
         """Remove and recreate all handles for one element (after insert/delete)."""

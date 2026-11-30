@@ -110,6 +110,23 @@ class BudItem(QGraphicsItem):
         m = max(self._bud.radius, 2.0) + PINHOLE_RADIUS_MM + 6.0
         return QRectF(cx - m, cy - m, 2 * m, 2 * m)
 
+
+    def shape(self):
+        """Hit area = the drawn disc (with ~1 mm grace each side) and its
+        end pins — NOT the bounding box, so overlapping elements can be picked
+        by touching their own line."""
+        from PySide6.QtGui import QPainterPathStroker
+        stroker = QPainterPathStroker()
+        stroker.setWidth(TRAIL_LINE_WIDTH_MM + 2.0)
+        hit = QPainterPath()
+        cx, cy = self._bud.center
+        hit.addEllipse(QPointF(cx, cy), max(self._bud.radius, 1.0) + 1.0,
+                       max(self._bud.radius, 1.0) + 1.0)
+        pr = PINHOLE_RADIUS_MM + 0.8
+        for x, y in self._bud.ring_pins:
+            hit.addEllipse(QPointF(x, y), pr, pr)
+        return hit
+
     def paint(self, painter, option, widget=None):
         cx, cy = self._bud.center
         color = QColor(SELECTION_COLOR) if self.isSelected() else QColor("black")

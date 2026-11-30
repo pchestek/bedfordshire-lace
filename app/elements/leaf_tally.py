@@ -206,6 +206,22 @@ class LeafTallyItem(QGraphicsItem):
     def boundingRect(self) -> QRectF:
         return self._bounding_rect
 
+
+    def shape(self):
+        """Hit area = the drawn outline (with ~1 mm grace each side) and its
+        end pins — NOT the bounding box, so overlapping elements can be picked
+        by touching their own line."""
+        from PySide6.QtGui import QPainterPathStroker
+        stroker = QPainterPathStroker()
+        stroker.setWidth(TRAIL_LINE_WIDTH_MM + 2.0)
+        hit = QPainterPath()
+        if self._path:
+            hit.addPath(stroker.createStroke(self._path))
+        r = PINHOLE_RADIUS_MM + 0.8
+        for x, y in (self._leaf.pin1, self._leaf.pin2):
+            hit.addEllipse(QPointF(x, y), r, r)
+        return hit
+
     def paint(self, painter, option, widget=None):
         color = QColor(SELECTION_COLOR) if self.isSelected() else QColor("black")
         pen = QPen(color)

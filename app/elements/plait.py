@@ -183,6 +183,27 @@ class PlaitItem(QGraphicsItem):
         h = max(abs(ey - sy), 0.1) + 2 * margin
         return QRectF(x, y, w, h)
 
+
+    def shape(self):
+        """Hit area = the drawn line (with ~1 mm grace each side) and its
+        end pins — NOT the bounding box, so overlapping elements can be picked
+        by touching their own line."""
+        from PySide6.QtGui import QPainterPathStroker
+        stroker = QPainterPathStroker()
+        stroker.setWidth(TRAIL_LINE_WIDTH_MM + 2.0)
+        hit = QPainterPath()
+        sx, sy = self._plait.start
+        ex, ey = self._plait.end
+        line = QPainterPath()
+        line.moveTo(sx, sy)
+        line.lineTo(ex, ey)
+        hit.addPath(stroker.createStroke(line))
+        r = PICOT_RADIUS_MM + 0.8
+        for picot in self._plait.picots:
+            px, py = self._plait.picot_position(picot)
+            hit.addEllipse(QPointF(px, py), r, r)
+        return hit
+
     def paint(self, painter, option, widget=None):
         color = QColor(SELECTION_COLOR) if self.isSelected() else QColor("black")
         pen = QPen(color)
