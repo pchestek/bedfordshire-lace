@@ -200,6 +200,24 @@ def connector_trail_events(elements):
     return out
 
 
+def connector_trail_attachments(elements):
+    """Connector ends attached MID-EDGE to a trail, as the width logic sees them:
+    [{'elem', 'loc', 'trail', 'x', 'y'}] where (x, y) is the trail pin the end
+    attaches to (it may sit up to _CONN_SNAP_MM away from it).  Used to put
+    such ends exactly on their pin, so a narrowing edge can carry them along."""
+    from app.elements.trail import Trail
+    trails = [e for e, _ in elements if isinstance(e, Trail)]
+    out = []
+    for j in _build_junctions(elements, trails):
+        for tp in j.tports:
+            if tp['kind'] != 'side' or _near_trail_end(tp['trail'], tp['x'], tp['y']):
+                continue
+            for cp in j.cports:
+                out.append({'elem': cp['elem'], 'loc': cp['loc'],
+                            'trail': tp['trail'], 'x': tp['x'], 'y': tp['y']})
+    return out
+
+
 # ── Merge/split trail junctions (Phase C M2) ─────────────────────────────────
 
 def _trail_ends(trail):

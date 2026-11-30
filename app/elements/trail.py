@@ -385,6 +385,42 @@ class Trail(LaceElement):
 
     # ------------------------------------------------------------------
 
+    def _corner_spans(self, dense, arcs):
+        """Arc spans [(lo, hi, corner_arc)] around each sharp (cusp) corner —
+        the stretch the pin row-walk turns with a single shared corner pin.
+        Pairs leaving/joining anywhere in it leave/join AT the corner pin, so
+        the width step is placed exactly at the corner: old width up to the
+        corner, new width after, the two edges meeting at the corner pin (user
+        decision 2026-11-29).  Span half-length = the row-walk's fold zone
+        (half-width × tan(turn/2) + half a spacing)."""
+        import math
+        if not dense or len(dense) < 3:
+            return []
+        hw = (max(1, self.effective_starting_pairs() - 1) * pair_width_mm()) / 2.0
+        near = _NearestArc(dense, arcs)
+        spans = []
+        n = len(self.waypoints)
+        for i, wp in enumerate(self.waypoints):
+            if not (i < len(self.cusps) and self.cusps[i]):
+                continue
+            if not self.closed and (i == 0 or i == n - 1):
+                continue
+            prv = self.waypoints[(i - 1) % n]
+            nxt = self.waypoints[(i + 1) % n]
+            ax, ay = wp[0] - prv[0], wp[1] - prv[1]
+            bx, by = nxt[0] - wp[0], nxt[1] - wp[1]
+            la, lb = math.hypot(ax, ay), math.hypot(bx, by)
+            if la < 1e-9 or lb < 1e-9:
+                continue
+            cosang = max(-1.0, min(1.0, (ax * bx + ay * by) / (la * lb)))
+            turn = math.acos(cosang)
+            if turn < 0.05:
+                continue
+            z = hw * math.tan(min(turn, 3.0) / 2.0) + 0.5 * pin_spacing_mm()
+            a = near(wp)
+            spans.append((a - z, a + z, a))
+        return spans
+
     def _width_segments(self, dense):
         """Resolve the free/implicit events into piecewise arc-length spans with
         a PER-EDGE offset.
@@ -415,11 +451,19 @@ class Trail(LaceElement):
         # rounding in the pin's arc position can put that pin a hair past the
         # event and narrow it too, stranding the attached plait/tally end.
         lead = _EVENT_PIN_LEAD * pin_spacing_mm()
+        spans = self._corner_spans(dense, arcs)
         events = []
         for e in self._geometry_events():
-            arc = min(total, _nearest_arc(dense, arcs, (e['x'], e['y'])) + lead)
+            raw = _nearest_arc(dense, arcs, (e['x'], e['y']))
+            arc = raw + lead
+            corner = False
+            for lo, hi, ca in spans:      # at a corner: step AT the corner
+                if lo <= raw <= hi:
+                    arc, corner = ca, True
+                    break
+            arc = min(total, arc)
             delta = -e['count'] if e['is_cut'] else e['count']
-            events.append((arc, delta, e.get('side')))
+            events.append((arc, delta, e.get('side'), corner))
         events.sort(key=lambda x: x[0])
 
         pw = pair_width_mm()
@@ -429,9 +473,11 @@ class Trail(LaceElement):
 
         # Accumulate the true offsets and limit only what is drawn, so a cut
         # that hits the limit followed by an add lands back at the right width.
+        # Corner steps need no taper: the edges meet at the corner pin.
+        self._open_steps = [(arc, +1, side) for arc, _, side, cor in events if not cor]
         segments = []
         cur_arc = 0.0
-        for arc, delta, side in events:
+        for arc, delta, side, _cor in events:
             if arc > cur_arc + 1e-9:
                 segments.append((cur_arc, arc) + _limit_offsets(oa, ob, pw))
             if side == 'a':
@@ -469,16 +515,20 @@ class Trail(LaceElement):
                     return oa, ob
             return segments[-1][2], segments[-1][3]
 
-        # Taper each step over a short run, starting where the step starts.
-        taper = _EVENT_PIN_LEAD * 2.0 * pin_spacing_mm()
-        steps = [seg[0] for seg in segments[1:]]
-        draw = _tapered(off_at, steps, taper)
-        extra = [st + taper * f for st in steps for f in (0.0, 0.25, 0.5, 0.75, 1.0)]
+        # Each step is drawn as one straight line from the last pin at the old
+        # width to the first pin at the new width (per edge).
+        total = arcs[-1]
+        steps = getattr(self, '_open_steps', [])
+        win_a = _step_windows(steps, 'a', total, closed=False)
+        win_b = _step_windows(steps, 'b', total, closed=False)
+        extra = [a for w in win_a + win_b for a in w]
         pts = _insert_at_arcs([tuple(p) for p in dense], arcs, extra, closed=False)
         arcs = _polyline_arcs(pts)
-        mids = [draw((arcs[k] + arcs[k + 1]) / 2.0) for k in range(len(pts) - 1)]
-        a_pts = _offset_edge(pts, [m[0] for m in mids], +1, closed=False)
-        b_pts = _offset_edge(pts, [m[1] for m in mids], -1, closed=False)
+        mids = [off_at((arcs[k] + arcs[k + 1]) / 2.0) for k in range(len(pts) - 1)]
+        a_pts = _offset_edge(pts, [m[0] for m in mids], +1, closed=False,
+                             vertex_arcs=arcs, windows=win_a, total=total)
+        b_pts = _offset_edge(pts, [m[1] for m in mids], -1, closed=False,
+                             vertex_arcs=arcs, windows=win_b, total=total)
         return [a_pts], [b_pts]
 
     def _closed_width_fn(self, loop, arcs):
@@ -505,14 +555,32 @@ class Trail(LaceElement):
             return 0.0 if total - r < 1e-6 else r
 
         lead = _EVENT_PIN_LEAD * pin_spacing_mm()   # see _width_segments
+        # Corner spans in start-relative arc (a span may wrap past the start).
+        spans = []
+        for lo, hi, ca in self._corner_spans(loop, arcs):
+            rlo = (lo - s0) % total
+            spans.append((rlo, rlo + (hi - lo), (ca - s0) % total))
+
+        def at_corner(r):
+            """Corner arc (start-relative) if r lies in a corner span."""
+            for lo, hi, rc in spans:
+                for shift in (0.0, total, -total):
+                    if lo + shift <= r <= hi + shift:
+                        return rc
+            return None
+
         fwd, bwd = [], []
+        corner_steps = set()
         for e in self._geometry_events():
             r = rel(near((e['x'], e['y'])))
             delta = -e['count'] if e['is_cut'] else e['count']
-            if r <= half:
-                fwd.append((r + lead, delta, e.get('side')))
+            rc = at_corner(r)
+            if rc is not None:
+                corner_steps.add(round(rc, 6))
+                step = rc
             else:
-                bwd.append((r - lead, delta, e.get('side')))
+                step = (r + lead) if r <= half else (r - lead)
+            (fwd if r <= half else bwd).append((step, delta, e.get('side')))
         fwd.sort()
         bwd.sort(reverse=True)
         pw = pair_width_mm()
@@ -542,8 +610,11 @@ class Trail(LaceElement):
         # Where the width changes, as arc positions on `loop` (for the taper).
         # Forward-half steps start at r and run on; backward-half steps are
         # met travelling the other way, so their taper runs back from r.
-        steps = [((r + s0) % total, +1) for r, _, _ in fwd] + \
-                [((r + s0) % total, -1) for r, _, _ in bwd]
+        # Corner steps need no taper: the edges meet at the corner pin.
+        steps = [((r + s0) % total, +1, sd) for r, _, sd in fwd
+                 if round(r, 6) not in corner_steps] + \
+                [((r + s0) % total, -1, sd) for r, _, sd in bwd
+                 if round(r, 6) not in corner_steps]
         self._loop_steps = steps
         return off, near
 
@@ -570,29 +641,21 @@ class Trail(LaceElement):
             return False
         off, near = self._closed_width_fn(loop, arcs)
 
-        # Draw each step as a short taper (pins keep the exact step).
-        taper = _EVENT_PIN_LEAD * 2.0 * pin_spacing_mm()
+        # Each step is drawn as one straight line from the last pin at the old
+        # width to the first pin at the new width (per edge).
         total = arcs[-1]
-        starts = [(a if d > 0 else a - taper) % total for a, d in self._loop_steps]
-
-        def draw(a):
-            for st in starts:
-                rel_ = (a - st) % total
-                if rel_ < taper:
-                    lo = off((st - 1e-6) % total)
-                    hi = off((st + taper + 1e-6) % total)
-                    t = rel_ / taper
-                    return (lo[0] + t * (hi[0] - lo[0]), lo[1] + t * (hi[1] - lo[1]))
-            return off(a % total)
-        extra = [(st + taper * f) % total for st in starts
-                 for f in (0.0, 0.25, 0.5, 0.75, 1.0)]
+        win_a = _step_windows(self._loop_steps, 'a', total, closed=True)
+        win_b = _step_windows(self._loop_steps, 'b', total, closed=True)
+        extra = [x for w in win_a + win_b for x in w]
         pts = _insert_at_arcs(pts, arcs, extra, closed=True)
         loop2 = pts + [pts[0]]
         arcs2 = _polyline_arcs(loop2)
         n = len(pts)
-        mids = [draw((arcs2[k] + arcs2[k + 1]) / 2.0) for k in range(n)]
-        a_pts = _offset_edge(pts, [m[0] for m in mids], +1, closed=True)
-        b_pts = _offset_edge(pts, [m[1] for m in mids], -1, closed=True)
+        mids = [off(((arcs2[k] + arcs2[k + 1]) / 2.0) % total) for k in range(n)]
+        a_pts = _offset_edge(pts, [m[0] for m in mids], +1, closed=True,
+                             vertex_arcs=arcs2[:n], windows=win_a, total=arcs2[-1])
+        b_pts = _offset_edge(pts, [m[1] for m in mids], -1, closed=True,
+                             vertex_arcs=arcs2[:n], windows=win_b, total=arcs2[-1])
         if len(a_pts) < 3 or len(b_pts) < 3:
             return False
         self.left_edge, self.right_edge = [a_pts], [b_pts]
@@ -968,6 +1031,39 @@ def _remove_edge_loops(poly, window=80):
     return pts
 
 
+def _step_windows(steps, side, total, closed):
+    """Taper spans for one edge: for each width step on this edge (side
+    matching, or None = both edges), the span from the last pin row at the old
+    width to the first row at the new width.  Pin rows on edge 'a' fall at
+    arcs 0, s, 2s…; on edge 'b' at s/2, 3s/2… (s = pin spacing; rows alternate
+    sides every half spacing).  So no pin ever sits part-way along a taper.
+
+    steps — [(arc, dir, side)]: dir +1 = width changes AFTER arc (forward),
+            −1 = width changes BEFORE arc (met travelling the other way)."""
+    import math
+    sp = pin_spacing_mm()
+    phase = 0.0 if side == 'a' else sp / 2.0
+    out = []
+    for a, d, s_ in steps:
+        if s_ is not None and s_ != side:
+            continue
+        k = math.floor((a - phase) / sp + 1e-9)
+        p = phase + k * sp                      # last row at or before the step
+        on_row = abs(p - a) < 1e-6
+        if d > 0 or not on_row:
+            lo, hi = p, p + sp
+        else:
+            lo, hi = p - sp, p                  # backward step exactly on a row
+        if not closed:
+            lo, hi = max(0.0, lo), min(total, hi)
+            if hi - lo < 1e-6:
+                continue
+        else:
+            lo, hi = lo % total, hi % total
+        out.append((lo, hi))
+    return out
+
+
 def _insert_at_arcs(pts, arcs, extra, closed):
     """Return `pts` with extra points inserted at the given arc positions
     (interpolated on the segment they fall in).  For a closed loop `pts` has
@@ -993,24 +1089,8 @@ def _insert_at_arcs(pts, arcs, extra, closed):
     return out
 
 
-def _tapered(off, steps, taper):
-    """Edge offsets with each width step spread over `taper` mm (starting at
-    the step) instead of a sudden jog — for DRAWING the edge line only; pins
-    keep the exact step so each sits at its true width."""
-    if taper <= 0 or not steps:
-        return off
-
-    def g(a):
-        for st in steps:
-            if st <= a < st + taper:
-                lo, hi = off(st - 1e-6), off(st + taper + 1e-6)
-                t = (a - st) / taper
-                return (lo[0] + t * (hi[0] - lo[0]), lo[1] + t * (hi[1] - lo[1]))
-        return off(a)
-    return g
-
-
-def _offset_edge(pts, seg_off, sign, closed, mitre_limit=3.0):
+def _offset_edge(pts, seg_off, sign, closed, mitre_limit=3.0,
+                 vertex_arcs=None, windows=None, total=None):
     """Offset a centreline polyline to one edge, segment by segment.
 
     pts     — centreline points (closed: WITHOUT the repeated first point).
@@ -1020,10 +1100,14 @@ def _offset_edge(pts, seg_off, sign, closed, mitre_limit=3.0):
     Each straight piece is offset along its OWN normal, and neighbours are
     joined where their offset lines meet (a mitre), so a sharp corner gets a
     clean corner instead of the spike that averaging the two normals makes.
-    Where the offset changes between two pieces (a narrowing step) the two
-    ends are simply joined.  Very long outside mitres are bevelled (as the
-    constant-width buffer does), and loops on the inside of tight bends are
-    trimmed afterwards."""
+    Very long outside mitres are bevelled (as the constant-width buffer does),
+    and loops on the inside of tight bends are trimmed afterwards.
+
+    windows — width-step spans [(a0, a1)] in centreline arc (`vertex_arcs` gives
+    each point's arc; `pts` must have points AT a0 and a1).  Each step is drawn
+    as ONE straight line from the edge where it starts (a0, old width) to the
+    edge where it ends (a1, new width), skipping everything between — so a step
+    that falls on a corner cuts cleanly across it instead of wiggling round."""
     import math
     n = len(pts)
     nseg = n if closed else n - 1
@@ -1037,7 +1121,7 @@ def _offset_edge(pts, seg_off, sign, closed, mitre_limit=3.0):
         nx, ny = -dy / L * sign, dx / L * sign
         o = seg_off[k]
         lines.append(((a[0] + o * nx, a[1] + o * ny),
-                      (b[0] + o * nx, b[1] + o * ny), o, a, b))
+                      (b[0] + o * nx, b[1] + o * ny), o, a, b, (k + 1) % n))
     if not lines:
         return []
 
@@ -1052,8 +1136,8 @@ def _offset_edge(pts, seg_off, sign, closed, mitre_limit=3.0):
           until it meets the narrower one, so the corner stays clean;
         - a width step on a straight run (lines parallel): a short
           connecting segment between the two ends."""
-        P1, Q1, o1, _, v = l1
-        P2, Q2, o2, _, _ = l2
+        P1, Q1, o1, _, v, _ = l1
+        P2, Q2, o2, _, _, _ = l2
         d1x, d1y = Q1[0] - P1[0], Q1[1] - P1[1]
         d2x, d2y = Q2[0] - P2[0], Q2[1] - P2[1]
         den = d1x * d2y - d1y * d2x
@@ -1072,7 +1156,43 @@ def _offset_edge(pts, seg_off, sign, closed, mitre_limit=3.0):
 
     anchor = [None]      # (X, direction) after an inside-corner trim
 
+    wins = list(windows or [])
+    span = total if total else (vertex_arcs[-1] if vertex_arcs else 0.0)
+
+    def where(vi):
+        """'start' / 'end' / 'inside' / None for the joint at vertex vi."""
+        if not wins or vertex_arcs is None:
+            return None
+        a = vertex_arcs[vi]
+        for a0, a1 in wins:
+            w = (a1 - a0) % span if closed else (a1 - a0)
+            r = (a - a0) % span if closed else (a - a0)
+            if closed and span - r < 1e-6:
+                r = 0.0
+            if abs(r) < 1e-6:
+                return 'start'
+            if abs(r - w) < 1e-6:
+                return 'end'
+            if 0.0 < r < w:
+                return 'inside'
+        return None
+
+    skipping = [False]
+
     def extend(out, l1, l2):
+        pos = where(l1[5])
+        if pos == 'start':
+            out.append(l1[1])            # old-width edge where the step begins
+            skipping[0] = True
+            anchor[0] = None
+            return
+        if pos == 'end':
+            out.append(l2[0])            # new-width edge where the step ends
+            skipping[0] = False
+            anchor[0] = None
+            return
+        if pos == 'inside' or skipping[0]:
+            return
         pts_, kind = join(l1, l2)
         if kind == 'inner':
             # The crossing can lie BEHIND points already placed along the
@@ -1105,8 +1225,32 @@ def _offset_edge(pts, seg_off, sign, closed, mitre_limit=3.0):
             d1x, d1y = Q1[0] - P1[0], Q1[1] - P1[1]
             d2x, d2y = Q2[0] - P2[0], Q2[1] - P2[1]
             L = (math.hypot(d1x, d1y) * math.hypot(d2x, d2y)) or 1.0
+            if where(lines[k - 1][5]) is not None:
+                return float('inf')                  # never start inside a step
             return -(d1x * d2x + d1y * d2y) / L       # smaller = straighter
-        k0 = min(range(len(lines)), key=turn)
+        # Start as far as possible from any bend: a start right beside a
+        # corner would sit inside the stretch that corner's trim cuts away.
+        nl = len(lines)
+        tv = [turn(k) for k in range(nl)]
+        bendy = [v > -0.94 and v != float('inf') for v in tv]   # > ~20° turn
+        if any(bendy):
+            # Distance (in joints) to the nearest bend: two linear sweeps.
+            INF = nl
+            fwd_d, bwd_d = [INF] * nl, [INF] * nl
+            last = None
+            for k in list(range(nl)) * 2:
+                last = 0 if bendy[k] else (None if last is None else last + 1)
+                if last is not None:
+                    fwd_d[k] = min(fwd_d[k], last)
+            last = None
+            for k in list(reversed(range(nl))) * 2:
+                last = 0 if bendy[k] else (None if last is None else last + 1)
+                if last is not None:
+                    bwd_d[k] = min(bwd_d[k], last)
+            k0 = max(range(nl), key=lambda k: -1 if tv[k] == float('inf')
+                     else min(fwd_d[k], bwd_d[k]))
+        else:
+            k0 = min(range(nl), key=lambda k: tv[k])
         lines = lines[k0:] + lines[:k0]
         first_join, _ = join(lines[-1], lines[0])
         out.extend(first_join)

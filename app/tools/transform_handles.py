@@ -13,6 +13,23 @@ Drag the rotation handle to rotate all selected elements around the bbox centre.
 import math
 
 from app.tools.angle_snap import snap_angle_deg
+
+
+def clear_override_cursor():
+    """Remove every application-wide override pointer.  Qt keeps a STACK of
+    overrides; each set must be matched by a restore, and a missed restore
+    leaves the resize pointer stuck over every tool.  Clearing the whole stack
+    is always safe."""
+    from PySide6.QtWidgets import QApplication
+    while QApplication.overrideCursor() is not None:
+        QApplication.restoreOverrideCursor()
+
+
+def set_override_cursor(shape):
+    """Show exactly one override pointer (never stacks)."""
+    from PySide6.QtWidgets import QApplication
+    clear_override_cursor()
+    QApplication.setOverrideCursor(shape)
 from math import cos, sin, radians, degrees, atan2, hypot, copysign
 
 from PySide6.QtCore import Qt, QRectF, QPointF
@@ -151,12 +168,13 @@ class SelectionOverlay(QGraphicsItem):
         if self._mode is not None:
             return
         key = self._hit_key(event.scenePos())
-        QApplication.restoreOverrideCursor()
         if key is not None:
-            QApplication.setOverrideCursor(self._CURSOR[key])
+            set_override_cursor(self._CURSOR[key])
+        else:
+            clear_override_cursor()
 
     def hoverLeaveEvent(self, event):
-        QApplication.restoreOverrideCursor()
+        clear_override_cursor()
 
     # ── Mouse events ───────────────────────────────────────────────────────────
 
@@ -181,7 +199,7 @@ class SelectionOverlay(QGraphicsItem):
             self._mode = key
             self._orig_bbox = (self._left, self._top, self._right, self._bottom)
 
-        QApplication.setOverrideCursor(self._CURSOR[key])
+        set_override_cursor(self._CURSOR[key])
         event.accept()
 
     def mouseMoveEvent(self, event):
@@ -197,7 +215,7 @@ class SelectionOverlay(QGraphicsItem):
     def mouseReleaseEvent(self, event):
         if self._mode is None:
             return
-        QApplication.restoreOverrideCursor()
+        clear_override_cursor()
 
         from app.undo_commands import capture_state, EditElementsCommand
         changes = [(item, bst, capture_state(item))

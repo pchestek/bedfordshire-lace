@@ -484,6 +484,14 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.warning(self, "Save failed", f"Could not save file:\n{e}")
 
+    def event(self, event):
+        # Coming back to the window (e.g. after a Save/Open/Thread dialog):
+        # make sure the canvas shows its tool's pointer again.
+        from PySide6.QtCore import QEvent
+        if event.type() == QEvent.Type.WindowActivate and getattr(self, '_canvas', None):
+            QTimer.singleShot(0, self._canvas.refresh_cursor)
+        return super().event(event)
+
     def closeEvent(self, event):
         if not self._confirm_discard():
             event.ignore()

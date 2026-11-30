@@ -196,8 +196,121 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
             _snap_nearest_pin(pins, 'b', right_edge[0][0], right_edge[0][1],
                               right_edge[0][0], right_edge[0][1])
 
+    _fill_edge_gaps(pins, worker, left_edge, right_edge, pin_spacing_mm, closed)
+
     worker_order = [(p['x'], p['y']) for p in worker]
     return pins, worker_order
+
+
+_GAP_FACTOR = 1.4     # a same-edge gap wider than this × spacing gets filled
+
+
+def _polyline_cum(poly):
+    import numpy as np
+    P = np.asarray(poly, dtype=float)
+    seg = np.hypot(np.diff(P[:, 0]), np.diff(P[:, 1]))
+    return np.concatenate(([0.0], np.cumsum(seg)))
+
+
+def _project_arc(poly, cum, pt):
+    """Arc position along `poly` of the point nearest `pt`, and its distance
+    (vectorised over all segments)."""
+    import numpy as np
+    P = np.asarray(poly, dtype=float)
+    A, D = P[:-1], P[1:] - P[:-1]
+    L2 = (D * D).sum(axis=1)
+    W = np.asarray(pt, dtype=float) - A
+    t = np.where(L2 > 1e-12, (W * D).sum(axis=1) / np.where(L2 > 1e-12, L2, 1.0), 0.0)
+    t = np.clip(t, 0.0, 1.0)
+    C = A + D * t[:, None]
+    d = np.hypot(C[:, 0] - pt[0], C[:, 1] - pt[1])
+    i = int(np.argmin(d))
+    return float(cum[i] + t[i] * (cum[i + 1] - cum[i])), float(d[i])
+
+
+def _point_at_arc(poly, cum, a):
+    a = max(0.0, min(cum[-1], a))
+    for i in range(len(poly) - 1):
+        if cum[i + 1] >= a:
+            seg = (cum[i + 1] - cum[i]) or 1.0
+            t = (a - cum[i]) / seg
+            return (poly[i][0] + t * (poly[i+1][0] - poly[i][0]),
+                    poly[i][1] + t * (poly[i+1][1] - poly[i][1]))
+    return tuple(poly[-1])
+
+
+def _fill_edge_gaps(pins, worker, left_edge, right_edge, spacing, closed):
+    """Add pins where an edge has a gap much wider than the pin spacing.
+
+    Rows are spaced along the CENTRELINE, so around a sharp corner the outside
+    edge (which travels further) spreads its pins apart, and the inside edge
+    loses the rows folded into its corner pin.  Each such gap gets evenly
+    spaced extra pins ALONG THE EDGE.  The worker visits each one and turns on
+    the opposite pin it was already using there — the usual way of working
+    round a corner.  Existing pins never move (attached ends stay put)."""
+    polys = []
+    for poly in (left_edge, right_edge):
+        pts = [(float(x), float(y)) for x, y in poly]
+        if len(pts) >= 2:
+            polys.append((pts, _polyline_cum(pts)))
+    if not polys:
+        return
+    for side in ('a', 'b'):
+        seq = sorted([p for p in pins if p['side'] == side], key=lambda p: p['arc'])
+        if len(seq) < 2:
+            continue
+        pairs = list(zip(seq, seq[1:]))
+        if closed:
+            pairs.append((seq[-1], seq[0]))
+        for p, q in pairs:
+            gap = math.hypot(q['x'] - p['x'], q['y'] - p['y'])
+            if gap <= _GAP_FACTOR * spacing:
+                continue
+            # The edge both pins lie on (edge names can be swapped on loops).
+            best = None
+            for pts, cum in polys:
+                ap, dp = _project_arc(pts, cum, (p['x'], p['y']))
+                aq, dq = _project_arc(pts, cum, (q['x'], q['y']))
+                if best is None or dp + dq < best[0]:
+                    best = (dp + dq, pts, cum, ap, aq)
+            off, pts, cum, ap, aq = best
+            if off > 0.2 * spacing:
+                continue                       # pins not on a drawn edge: leave
+            total = cum[-1]
+            fwd = aq - ap
+            if closed:
+                fwd %= total
+                if fwd > total / 2.0:
+                    fwd -= total               # go the short way round
+            L = abs(fwd)
+            n_new = int(round(L / spacing)) - 1
+            if n_new < 1 or L > 4.0 * spacing + gap:
+                continue
+            new_pins = []
+            for k in range(1, n_new + 1):
+                a = ap + fwd * k / (n_new + 1)
+                if closed:
+                    a %= total
+                x, y = _point_at_arc(pts, cum, a)
+                new_pins.append({'x': x, 'y': y, 'side': side, 'corner': False,
+                                 'arc': p['arc'] + (q['arc'] - p['arc']) * k / (n_new + 1),
+                                 'filled': True})
+            pins.extend(new_pins)
+            # Worker: p, X, q  →  p, X, new1, X, new2, X, q
+            jq = next((i for i, w in enumerate(worker) if w is q), None)
+            jp = None
+            if jq is not None:
+                jp = max((i for i in range(jq) if worker[i] is p), default=None)
+            if jp is None:
+                continue
+            between = worker[jp + 1:jq]
+            pivot = between[-1] if between else None
+            ins = []
+            for np_ in new_pins:
+                ins.append(np_)
+                if pivot is not None:
+                    ins.append(pivot)
+            worker[jq:jq] = ins
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -264,7 +377,29 @@ def _cusp_corner_info(segs, cusps, half_width, pin_spacing_mm,
         else:
             inner, notch, spike = 'b', mitre_b, mitre_a
         outer = 'b' if inner == 'a' else 'a'
-        zone = hw * math.tan(turn / 2.0) + pin_spacing_mm * 0.5
+        hw_in = hw
+        if half_width_fn:
+            # Variable width: each corner pin uses ITS edge's own width (the
+            # average would float it between the edges), taken just before and
+            # just after the corner — if the width changes AT the corner (pairs
+            # leave/join at the corner pin) the pin is where the old-width and
+            # new-width edges meet.
+            wx_, wy_ = float(pt[0]), float(pt[1])
+            eps = 0.25 * pin_spacing_mm
+            bx_, by_ = wx_ - d_in[0] * eps, wy_ - d_in[1] * eps
+            ax_, ay_ = wx_ + d_out[0] * eps, wy_ + d_out[1] * eps
+            in1, in2 = half_width_fn(bx_, by_, inner), half_width_fn(ax_, ay_, inner)
+            out1, out2 = half_width_fn(bx_, by_, outer), half_width_fn(ax_, ay_, outer)
+            hw_in = max(in1, in2)
+            notch = _compute_offset_corner(wx_, wy_, d_in, d_out, in1,
+                                           positive=(inner == 'a'), hw_out=in2)
+            spike = _compute_offset_corner(wx_, wy_, d_in, d_out, out1,
+                                           positive=(outer == 'a'), hw_out=out2)
+        # The fold zone must cover the WIDEST the edge gets near the corner
+        # (a width step can sit just past it), or a wide-edge row just outside
+        # the narrow zone would land in the fold, off the drawn edge.
+        zone_hw = max(hw_in, hw, half_width) if half_width_fn else hw_in
+        zone = max(zone_hw, 0.0) * math.tan(turn / 2.0) + pin_spacing_mm * 0.5
         info.append({'x': float(pt[0]), 'y': float(pt[1]),
                      'inner': inner, 'outer': outer,
                      'notch': notch, 'spike': spike, 'zone': zone})
@@ -283,7 +418,7 @@ def _snap_nearest_pin(pins, side, near_x, near_y, target_x, target_y):
     near['corner'] = True
 
 
-def _compute_offset_corner(wx, wy, d_in, d_out, hw, positive):
+def _compute_offset_corner(wx, wy, d_in, d_out, hw, positive, hw_out=None):
     """
     Compute the ideal mitre corner position for an offset line at a cusp.
 
@@ -296,8 +431,12 @@ def _compute_offset_corner(wx, wy, d_in, d_out, hw, positive):
     n = (+dy, -dx).
 
     The mitre tip is found by intersecting the two offset lines: one offset from
-    the incoming segment, one from the outgoing segment.
+    the incoming segment, one from the outgoing segment.  `hw_out` (optional)
+    offsets the outgoing line by a different distance — a corner where the
+    trail's width changes (pairs leave/join at the corner pin).
     """
+    h1 = hw
+    h2 = hw if hw_out is None else hw_out
     if positive:
         nx_in, ny_in   = -d_in[1],  d_in[0]
         nx_out, ny_out = -d_out[1], d_out[0]
@@ -309,14 +448,14 @@ def _compute_offset_corner(wx, wy, d_in, d_out, hw, positive):
     # det = -cross(d_in, d_out)
     det = -(d_in[0] * d_out[1] - d_in[1] * d_out[0])
     if abs(det) < 1e-9:
-        return (wx + hw * nx_out, wy + hw * ny_out)
+        return (wx + h2 * nx_out, wy + h2 * ny_out)
 
-    bx = hw * (nx_out - nx_in)
-    by = hw * (ny_out - ny_in)
+    bx = h2 * nx_out - h1 * nx_in
+    by = h2 * ny_out - h1 * ny_in
     t  = (-bx * d_out[1] + by * d_out[0]) / det
 
-    return (wx + hw * nx_in + t * d_in[0],
-            wy + hw * ny_in + t * d_in[1])
+    return (wx + h1 * nx_in + t * d_in[0],
+            wy + h1 * ny_in + t * d_in[1])
 
 
 def _nearest_on_polyline(points, target):

@@ -409,6 +409,10 @@ class SelectTool(BaseTool):
         if self._overlay is not None:
             self._canvas.scene().removeItem(self._overlay)
             self._overlay = None
+        # The overlay can vanish while the pointer is over a handle (no hover-
+        # leave), so drop any resize pointer it set.
+        from app.tools.transform_handles import clear_override_cursor
+        clear_override_cursor()
 
     def _best_snap_target(self):
         """The unselected pin (ux, uy) that a selected element's pin will snap to

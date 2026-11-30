@@ -209,6 +209,9 @@ class LaceCanvas(QGraphicsView):
         if self._current_tool is tool:
             return
         self._current_tool.deactivate()
+        # A stuck application-wide pointer would hide the new tool's own.
+        from app.tools.transform_handles import clear_override_cursor
+        clear_override_cursor()
         self._current_tool = tool
         self._current_tool.activate()
         self.tool_changed.emit(self.current_tool_name())
@@ -434,6 +437,15 @@ class LaceCanvas(QGraphicsView):
             'elements': [item.get_state() for _, item in self._elements],
             'junctions': [dict(m) for m in self._junction_markers],
             'start_point': dict(self._start_point) if self._start_point else None,
+            # The derived narrowing as laid out when saved (per element, None
+            # for non-trails).  Not needed to rebuild the pattern, but it lets
+            # load restore EXACTLY this layout before re-deriving, so ends on
+            # narrowed pins are recognised (re-deriving from full width alone
+            # can attach an end to the wrong side of a narrowed trail).
+            'narrowing': [
+                [dict(e) for e in getattr(elem, 'implicit_events', [])]
+                if elem.element_type == 'trail' else None
+                for elem, _ in self._elements],
         }
 
     def load_document(self, data: dict):
@@ -518,6 +530,20 @@ class LaceCanvas(QGraphicsView):
         self._start_point = ({'x': float(sp['x']), 'y': float(sp['y'])}
                              if sp else None)
         self._start_point_layer.set_point(self._start_point)
+        # Saved connector ends sit on the NARROWED pins, but the trails were
+        # just built at full width.  Lay the narrowing out once first, so the
+        # snapshot below recognises which pin each end is on.
+        self.recompute_start_anchors()
+        saved = data.get('narrowing')
+        if isinstance(saved, list) and len(saved) == len(self._elements):
+            from app.elements.trail import Trail
+            for (elem, item), evs in zip(self._elements, saved):
+                if isinstance(elem, Trail) and evs:
+                    elem.implicit_events = [dict(e) for e in evs]
+                    elem.compute_geometry()
+                    item.update_data(elem)
+        else:
+            self._prime_narrowing()        # older file: re-derive step by step
         attach = self.snapshot_connector_attachments()
         self.recompute_start_anchors()
         self.recompute_merge_pairs()
@@ -742,6 +768,29 @@ class LaceCanvas(QGraphicsView):
         self._start_point = ({'x': float(pt['x']), 'y': float(pt['y'])}
                              if pt else None)
         self._start_point_layer.set_point(self._start_point)
+
+    def _prime_narrowing(self):
+        """Apply the connector width events to the trails WITHOUT moving any
+        ends (used on load, before taking the attachment snapshot)."""
+        from app.elements.trail import Trail
+        from app.thread_tracer import connector_trail_events
+        # Repeat until the events settle: attachments are recognised against
+        # the CURRENT layout, so each pass gets closer to the saved one (an end
+        # on a narrowed corner pin is only recognised as such once the corner
+        # has narrowed).
+        prev = None
+        for _ in range(4):
+            events = connector_trail_events(list(self._elements))
+            key = sorted((tid, round(e['x'], 6), round(e['y'], 6), e['count'], e['is_cut'])
+                         for tid, evs in events.items() for e in evs)
+            if key == prev:
+                break
+            prev = key
+            for elem, item in self._elements:
+                if isinstance(elem, Trail) and events.get(id(elem)):
+                    elem.implicit_events = events[id(elem)]
+                    elem.compute_geometry()
+                    item.update_data(elem)
 
     def snapshot_connector_attachments(self):
         """Which trail pin each connector end sits on — taken BEFORE any trail
@@ -1190,6 +1239,32 @@ class LaceCanvas(QGraphicsView):
             self._reattach_pins(narrowing_only(attach))
 
         events_by_trail = connector_trail_events(list(self._elements))
+
+        # An end that counts as leaving/joining a trail that will narrow is put
+        # exactly ON its pin (it may have been drawn up to 3 mm off), so it can
+        # then follow that pin in — otherwise it would be left floating.
+        from app.thread_tracer import connector_trail_attachments
+        items_by_elem = {id(e): it for e, it in self._elements}
+        snapped = False
+        for att in connector_trail_attachments(list(self._elements)):
+            t = att['trail']
+            will_vary = bool(events_by_trail.get(id(t)) or t.free_events) and \
+                (not t.closed or t.start_anchor is not None)
+            item = items_by_elem.get(id(att['elem']))
+            if not will_vary or item is None:
+                continue
+            st = item.get_state()
+            if att['loc'] not in st:
+                continue
+            x, y = st[att['loc']]
+            if math.hypot(x - att['x'], y - att['y']) > 1e-6:
+                st[att['loc']] = (att['x'], att['y'])
+                item.set_state(st)
+                snapped = True
+        if snapped:
+            events_by_trail = connector_trail_events(list(self._elements))
+        attach = self.snapshot_connector_attachments()
+
         changed = False
         for tid, (elem, item) in trail_items.items():
             ev = events_by_trail.get(tid, [])
@@ -1738,6 +1813,26 @@ class LaceCanvas(QGraphicsView):
 
     def focusNextPrevChild(self, next: bool) -> bool:
         return False
+
+    def refresh_cursor(self):
+        """Re-assert the current tool's pointer.  On Wayland, after a dialog
+        (Save, Open, Thread…) closes, the window doesn't always re-send its
+        pointer, leaving e.g. the dialog-edge resize arrow showing.  Clearing
+        any override and flicking the cursor forces it to be re-sent."""
+        from app.tools.transform_handles import clear_override_cursor
+        clear_override_cursor()
+        shape = self.cursor().shape()
+        other = (Qt.CursorShape.ArrowCursor if shape != Qt.CursorShape.ArrowCursor
+                 else Qt.CursorShape.CrossCursor)
+        self.setCursor(other)
+        self.setCursor(shape)
+        # Don't leave a cursor pinned on the viewport — it would override the
+        # next tool's setCursor() on the canvas.
+        self.viewport().unsetCursor()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.refresh_cursor()
 
     def showEvent(self, event):
         super().showEvent(event)
