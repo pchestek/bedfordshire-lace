@@ -358,6 +358,8 @@ class LaceCanvas(QGraphicsView):
             self, "Export PDF", "", "PDF files (*.pdf)")
         if not path:
             return
+        if not path.lower().endswith('.pdf'):
+            path += '.pdf'        # the dialog doesn't add it on Linux
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
         printer.setOutputFileName(path)
@@ -381,6 +383,8 @@ class LaceCanvas(QGraphicsView):
             self, "Export SVG", "", "SVG files (*.svg)")
         if not path:
             return
+        if not path.lower().endswith('.svg'):
+            path += '.svg'        # the dialog doesn't add it on Linux
         # 96 DPI is the SVG/CSS reference pixel density; at this resolution
         # a correctly-sized SVG will print at 1:1 in any standards-compliant viewer.
         dpm = 96.0 / 25.4
