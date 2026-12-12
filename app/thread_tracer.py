@@ -327,10 +327,17 @@ def trace_pattern(canvas):
             return 'start'
         return 'start' if trail.direction_start == 'entry' else 'end'
 
-    def take_from_pool(trail, side, k):
+    def take_from_pool(trail, side, k, at=None):
         """Pop k passive ids from the edge nearest `side` ('a' = front, 'b' =
-        back); top up with fresh ids if the pool is exhausted."""
+        back); top up with fresh ids if the pool is exhausted.  A loop worked
+        in two halves has a pool per half — `at` (x, y) picks the half."""
         dq = pools.get(id(trail))
+        if isinstance(dq, dict):                     # two-half loop
+            half = 'fwd'
+            if at is not None:
+                r = (dq['near'](at) - dq['s0']) % dq['L']
+                half = 'fwd' if r <= dq['L'] / 2.0 else 'bwd'
+            dq = dq[half]
         out = []
         if dq is not None:
             for _ in range(k):
@@ -365,6 +372,24 @@ def trace_pattern(canvas):
                     merged += trail_out_ids.get(id(it), [])
                 inflow += _split_slice(mj, trail, merged)
         n = trail.effective_starting_pairs()
+        if trail.closed and getattr(trail, 'start_anchor', None) is not None \
+                and trail.worker_order and trail.centerline:
+            # Loop worked from its Start Point down BOTH sides at once: two
+            # trails of n pairs each (n + n hung at the start), meeting
+            # half-way round.
+            halves = _split_loop_worker(trail)
+            if halves is not None:
+                fwd_pts, bwd_pts, near, s0, L = halves
+                ids_f, ids_b = fresh(n), fresh(n)
+                for ids, pts in ((ids_f, fwd_pts), (ids_b, bwd_pts)):
+                    wid = ids[0]
+                    paths.append(PairPath(pair_id=wid,
+                                          color=PAIR_COLORS[wid % len(PAIR_COLORS)],
+                                          points=pts))
+                pools[id(trail)] = {'fwd': deque(ids_f[1:]), 'bwd': deque(ids_b[1:]),
+                                    'near': near, 's0': s0, 'L': L}
+                trail_out_ids[id(trail)] = ids_f + ids_b
+                return True
         pair_ids = (inflow + fresh(max(0, n - len(inflow))))[:n] if inflow else fresh(n)
         p, _ = _trace_trail(trail, eloc, pair_ids)
         paths.extend(p)
@@ -377,13 +402,28 @@ def trace_pattern(canvas):
         if eloc is None:
             eloc = next(iter(conn.direction_endpoints()))[5]
         j = None if force_fresh else conn_port_j.get((id(conn), eloc))
+        feeders_here = [] if j is None else [
+            cp for cp in j.cports if cp['elem'] is not conn and cp['state'] == 'exit']
         if j is None:
             pair_ids = fresh(2)
+        elif feeders_here and j.tports:
+            # Pairs arrive at this pin (e.g. a plait coming in) and this
+            # connector leaves from the same pin: it carries THOSE pairs on,
+            # rather than drawing more from the trail.
+            if any(id(cp['elem']) not in done for cp in feeders_here):
+                return False
+            src = []
+            for cp in feeders_here:
+                src += conn_ids.get(id(cp['elem']), [])
+            tp = j.tports[0]
+            pair_ids = (src + take_from_pool(tp['trail'], tp['side'], 2,
+                                             at=(tp['x'], tp['y'])))[:2]
         elif j.tports:
             tp = j.tports[0]                          # take from a trail's passives
             if id(tp['trail']) not in done:
                 return False
-            pair_ids = take_from_pool(tp['trail'], tp['side'], 2)
+            pair_ids = take_from_pool(tp['trail'], tp['side'], 2,
+                                      at=(tp['x'], tp['y']))
         else:
             feeders = [cp for cp in j.cports
                        if cp['elem'] is not conn and cp['state'] == 'exit']
@@ -421,6 +461,40 @@ def trace_pattern(canvas):
             trace_conn(c, force_fresh=True); done.add(id(c))
 
     return paths
+
+
+def _split_loop_worker(trail):
+    """Split a closed loop's worker path at its Start Point and half-way round.
+
+    Returns (forward_points, backward_points, near_fn, s0, L): the worker going
+    one way round from the start to the half-way point, and the other worker
+    going the other way (both listed from the start outward), plus what's needed
+    to tell which half a point is on.  None if it can't be split."""
+    from app.elements.trail import _polyline_arcs, _NearestArc
+    pts = list(trail.centerline)
+    if len(pts) < 3:
+        return None
+    arcs = _polyline_arcs(pts)
+    L = arcs[-1]
+    if L <= 0:
+        return None
+    near_ = _NearestArc(pts, arcs)
+    near = lambda xy: near_(xy)
+    s0 = near(trail.start_anchor)
+    w = list(trail.worker_order)
+    rel = [(near(p) - s0) % L for p in w]
+    # Rotate so the sequence begins at the worker point nearest the start.
+    k0 = min(range(len(w)), key=lambda i: min(rel[i], L - rel[i]))
+    seq = w[k0:] + w[:k0]
+    rseq = rel[k0:] + rel[:k0]
+    if rseq and rseq[0] > L / 2.0:      # nearest point sits just before the start
+        rseq[0] = 0.0
+    m = next((i for i, r in enumerate(rseq) if i > 0 and r > L / 2.0), len(seq))
+    fwd = seq[:m]
+    bwd = [seq[0]] + list(reversed(seq[m:]))
+    if len(fwd) < 2 or len(bwd) < 2:
+        return None
+    return fwd, bwd, near, s0, L
 
 
 # ── Per-element tracing (unchanged from Phase B) ─────────────────────────────

@@ -39,7 +39,8 @@ class TrailPairCountItem(QGraphicsItem):
         return QPainterPath()          # click-through
 
     def _rect(self, l):
-        w = 2.2 + 1.5 * len(str(l['count']))
+        txt = str(l['count'])
+        w = 2.2 + 1.5 * len(txt.replace(' ', '')) + 0.7 * txt.count(' ')
         return QRectF(l['x'] - w / 2, l['y'] - _H_MM / 2, w, _H_MM)
 
     def boundingRect(self) -> QRectF:

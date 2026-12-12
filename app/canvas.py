@@ -1154,6 +1154,24 @@ class LaceCanvas(QGraphicsView):
             pts = e.pair_count_points()
             if not pts:
                 continue
+            # A loop with the Start Point on it is worked as two trails of
+            # n pairs each from the start: label "n + n = 2n" beside the start.
+            if e.closed and e.start_anchor is not None and e.centerline:
+                n = e.effective_starting_pairs()
+                ax, ay = e.start_anchor
+                cl = e.centerline
+                # Just OUTSIDE the loop at the start (away from its middle),
+                # shifted left of the flag so it covers no pins or edges.
+                mx = sum(p[0] for p in cl) / len(cl)
+                my = sum(p[1] for p in cl) / len(cl)
+                ox, oy = ax - mx, ay - my
+                d = math.hypot(ox, oy) or 1.0
+                ox, oy = ox / d, oy / d
+                labels.append({'x': ax + ox * 4.0 - 9.0, 'y': ay + oy * 4.0,
+                               'count': f"{n} + {n} = {2 * n}"})
+                for ex, ey, cnt in pts[1:]:
+                    labels.append({'x': ex + 2.2, 'y': ey + 2.4, 'count': cnt})
+                continue
             # First point = trail start: offset a little way into the trail and
             # to one side so it clears the endpoint / any junction diamond.
             sx, sy, scount = pts[0]
