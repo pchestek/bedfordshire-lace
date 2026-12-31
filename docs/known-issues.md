@@ -7,6 +7,10 @@ sketch of the fix. Status: 🔴 open · 🟡 in progress · ✅ fixed.
 
 ## 1. 🔴 Stray pinholes inside a closed trail at a sharp near-doubling cusp
 
+> **Update 2026-12-30.** The new sharp-corner re-spacing (`_rebalance_corner`)
+> cut the worst pin reuse in `Trail-extra-pricks.blace` from 10 to 5, but the
+> beak itself (pins pushed into the interior) is unchanged — still open.
+
 **Symptom.** On a *closed*, constant-width trail with a sharp cusp where the trail
 nearly doubles back on itself (a "beak"/spike), extra pinholes appear *inside* the
 trail band instead of on its edges.
@@ -86,3 +90,40 @@ route pins through the Step 1 row-walk with `half_width_fn`. Non-trivial; schedu
 explicitly when looped variable-width patterns are needed.
 
 **Priority.** Deferred (2026-07-16) — logged during Step 1 testing.
+
+---
+
+## 3. 🔴 `+N` label drifts off its pin near a corner (cosmetic)
+
+**Symptom.** Add pairs with Pair Flow at a pin near (or at) a sharp corner: as
+the trail widens, the corner pin moves, but the trail's `+N` label stays where
+the pairs were first added — up to ~1 mm off the pin after a few presses.  The
+count and the width are right; the focus ring does follow the pin.
+
+**Root cause.** A free event is found and placed by its stored (x, y).  Moving
+it onto the moved pin (tried 2026-12-30) changes its nearest-centreline arc,
+which can move it in/out of the corner span (`Trail._corner_spans`) — the
+corner then re-lays out again and the event creeps away.  So the event's
+stored position (the "anchor", `PairFlowTool._focus`) is deliberately left
+alone and only the ring moves (`_follow_focused_pin`).
+
+**Fix sketch.** Draw the label at the pin nearest the event (same side) rather
+than at the event's stored point — display only, so the layout is unaffected.
+Or classify corner events by pin identity rather than by raw arc.
+
+## 4. 🔴 Thread layer ignores pairs added/cut on a trail
+
+**Symptom.** A `+N` / `−N` event on a trail changes its width correctly, but
+the thread layer (`W`) doesn't add or remove a pair there — no new coloured
+thread appears.  (Pairs added where a tally/plait STARTS do get traced: the
+connector gets fresh pairs.)
+
+**Root cause.** `thread_tracer.py` never reads `trail.free_events`; each
+trail's passive pool is just its starting pairs (`pools[...]`), and connectors
+take from it in topological, not along-the-trail, order.
+
+**Fix sketch.** When tracing a trail, push fresh ids into its pool at add
+events and drop ids at cut events, ordered by arc (per half for a loop with a
+Start Point — see `_split_loop_worker`).  Mentioned to the user 2026-12-30;
+they haven't asked for it yet.
+

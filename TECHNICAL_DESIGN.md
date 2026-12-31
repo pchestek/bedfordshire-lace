@@ -309,6 +309,14 @@ between connection points, each with its own width.
 3. At corners (tangent change > 30°): compute angle bisector and place corner
    pin using bisector geometry (from original Inkscape extension)
 
+> **As built (2026-12).** `trail_edge_pinholes` walks ROWS along the centreline
+> (every half spacing, alternating edges) — see the module docstring.  At a
+> cusp, inner-side rows fold onto one notch pin; `_fill_edge_gaps` then fills
+> wide same-edge gaps, and `_rebalance_corner` rebuilds each corner so the
+> notch is used exactly twice (either side of the outer apex pin) with the
+> pins either side re-spaced — real lace never fans one inner pin to many
+> outer pins.  Notch and apex pins never move (connectors attach there).
+
 #### Cloth figure pinholes (outer)
 1. Sample outer bezier boundary at `pin_spacing_mm` intervals
 
@@ -435,6 +443,19 @@ formula (`pin_spacing / 2`) is used.
 ---
 
 ## 8. Project File Schema (JSON)
+
+> **As built (2026-12):** the schema below is the original plan.  The real
+> file is written by `canvas.dump_document()` / read by `load_document()`:
+> `{"version": 3, "thread": {...}, "elements": [item.get_state(), ...],
+> "junctions": [{x, y}], "start_point": {x, y} | null, "narrowing": [per
+> element: the trail's derived implicit_events, or null]}`.  Element states:
+> trail `waypoints, cusps, starting_pairs, closed, free_events, direction_*`;
+> plait `start, end, picots, direction_*`; leaf/rect `pin1, pin2,
+> leaf_width|tally_width, direction_pin1/2`; plus optional `new_pairs:
+> {end: n}` on plaits/tallies (pairs added at a trail pin that go into that
+> end instead of coming from the trail, 2026-12-30); bud `center`; cloth
+> figure `waypoints, cusps, veins`.
+
 
 ```json
 {

@@ -6,7 +6,7 @@ flow through the whole design.
 
 Status legend: ✅ done · 🔵 in progress · ⏸ paused · ⬜ planned.
 
-_Last updated 2026-06-28._
+_Last updated 2026-12-30._  **New session? Read [Where we are now](#where-we-are-now-2026-12-30) at the bottom first, then [dev-notes.md](dev-notes.md) for how to run and test.**
 
 ---
 
@@ -205,6 +205,67 @@ Supporting pieces:
 
 ---
 
-**Where we are now:** arcs 1–2 complete; deep in arc 3 (the thread layer), at
-Phase C junctions. The immediate fork is the **variable-width pin pipeline**
-(step 1 above) — it unblocks the paused auto-narrow and Phase C's merge/split.
+## Recent work (2026-11 → 2026-12)
+
+Not reflected in the older sections above:
+
+- **Start Point** element (`.` key, `start_point_tool.py`) — one per pattern,
+  saved. A closed loop with the Start Point on it is worked from there down
+  BOTH sides at once (two trails of n pairs, label "n + n = 2n"), so loops can
+  now narrow/widen — known issue #2 is fixed for loops with a Start Point.
+  The thread layer traces two workers from the start, each with its own pool.
+- **Narrowing at corners:** pairs leaving/joining at a corner change the width
+  AT the corner pin; other steps are a short taper. Derived narrowing is saved
+  in the file (`narrowing`) so reopening reproduces the layout exactly.
+- **Pin gap fill** (`_fill_edge_gaps`) — same-edge gaps > 1.4 × spacing get
+  extra pins.
+- **Node tool junction handles** (move all ends meeting at a point together);
+  select elements by touching their line; Shift = 15° steps for tallies and
+  rotation; ruler units; start page; one-page cheat sheet
+  (`lace-cheatsheet.html` — keep it updated when keys/behaviour change).
+- **2026-12-30 (this session):**
+  - **Sharp-corner pin spacing** (`pinholes._rebalance_corner`): the inner
+    corner pin is used exactly twice (either side of the outer apex) and the
+    pins either side are re-spaced (inner a little closer, outer a little
+    wider) instead of the worker fanning from one inner pin to 4–5 outer pins.
+    User-confirmed in-app. Notch + apex pins never move (connectors attach
+    there). Falls back to the old fan when corners are crowded / no clean row.
+  - **Pair Flow tool fixes** (`pair_flow_tool.py`): clicking on/around a pin
+    selects it (only the outer half of a ▶ marker flips direction — the
+    marker's base sits on the end pin); every edit is ONE whole-document undo
+    step (`DocumentStateCommand` / `capture_document` in `undo_commands.py`),
+    so undo restores narrowing + attached ends; the focus ring follows its pin
+    when the trail re-lays out.
+  - **Adding pairs:** each `+` adds ONE pair.  Where a tally/plait STARTS at
+    the pin, added pairs go into it first (up to its 2) instead of being taken
+    from the trail; more join the trail; `−` removes last-added first.  Stored
+    per connector end as `new_pairs: {loc: n}` (saved; `+N` label drawn at the
+    end; see `base_element.py`). Auto-narrow and the tracer honour it.
+  - Fixed a segfault on opening (exception in a paint method — see
+    dev-notes.md) and a sort crash in `_closed_width_fn`.
+  - Pushed to GitHub `main` (commits e44448e, 68b5fbe, 9e3138d).
+
+## Where we are now (2026-12-30)
+
+Arcs 1–2 done; arc 3 (thread layer) Phase C M1–M3 done; arc 4 element types
+all built.  The user is actively designing a real piece —
+`leaf_tally_bookmark_2.blace` (closed 7+7 loop border with a Start Point,
+leaf tallies + plaits inside; the user has added +2 new pairs at the
+top-left tally and at plait #18's start).  Work is driven by what they hit
+while making it.
+
+**Not yet confirmed in-app by the user** (tested headlessly only): the
+2026-12-30 Pair Flow changes — pin click vs arrow, undo, one-pair `+`
+feeding a tally, ring following the pin.  Ask how it went.
+
+**Open threads / candidate next steps** (none started):
+1. **Tie-off option** — the mirror of "new pairs into a tally": where a tally
+   or plait's pairs ARRIVE at a trail pin, let the user throw them out instead
+   of joining the trail (offered to the user; they haven't answered).  On the
+   bookmark the 2 new pairs added at the top now rejoin the trail at the
+   bottom, leaving it 2 pairs wider.
+2. **Thread layer ignores trail add/cut events** — known-issues #4.
+3. `+N` label drifts off its pin near corners — known-issues #3 (cosmetic).
+4. Still TODO from Phase C: per-junction `routing_override` persistence.
+5. Print output: "Working diagram" vs "Pricking" export modes (section 5).
+6. Known issue #1 (beak cusps) still open.
