@@ -198,6 +198,10 @@ def trail_edge_pinholes(left_edge, right_edge, pin_spacing_mm, segs, half_width,
 
     _fill_edge_gaps(pins, worker, left_edge, right_edge, pin_spacing_mm, closed)
 
+    for hit, npd in notch_pins.items():
+        worker = _rebalance_corner(pins, worker, npd, cinfo[hit]['spike'],
+                                   left_edge, right_edge, pin_spacing_mm, closed)
+
     worker_order = [(p['x'], p['y']) for p in worker]
     return pins, worker_order
 
@@ -311,6 +315,195 @@ def _fill_edge_gaps(pins, worker, left_edge, right_edge, spacing, closed):
                 if pivot is not None:
                     ins.append(pivot)
             worker[jq:jq] = ins
+
+
+_CORNER_MAX_EXTRA = 6     # most extra inner pins tried on one side of a corner
+_CORNER_SEARCH = 14       # how far (worker steps) to look for a clean row
+_CORNER_REACH = 2.0       # window reaches at least this × spacing from P
+
+
+def _rebalance_corner(pins, worker, P, spike, left_edge, right_edge, spacing,
+                      closed):
+    """Re-space the pins round one sharp corner so no pin is used more than twice.
+
+    The row-walk folds every inner-side row near a cusp onto the single notch
+    pin P, so the worker fans from P to pin after pin on the outside — P used
+    4–5 times.  Real lace turns a sharp corner using the inner pin only TWICE
+    (either side of the outer apex pin); the rest of the turn is taken up by
+    spacing the inner pins a little closer and the outer pins a little wider.
+
+    Window: from the last clean inner row before the corner (A) to the first
+    clean inner row after it (B) — "clean" = a pin used once, not a gap-fill
+    pin, whose neighbouring outer pin is likewise clean.  Inside the window
+    every pin except P and the outer apex is removed, and each half of the turn
+    is rebuilt: with n extra inner pins between A and P, there are n + 1 outer
+    pins between the outer anchor and the apex.  n is chosen per half so both
+    edges' spacing stays as close to normal as possible.  P and the apex (where
+    plaits and tallies attach) never move.  Returns the new worker list."""
+    n = len(worker)
+    visits = [i for i, w in enumerate(worker) if w is P]
+    if len(visits) <= 2 or n < 8:
+        return worker
+    inner = P['side']
+    outer = 'b' if inner == 'a' else 'a'
+
+    # Closed loop: the corner may straddle the list's wrap — rotate so its
+    # visits sit together in the middle, and rotate back afterwards.
+    shift = 0
+    if closed:
+        gaps = [((visits[(k + 1) % len(visits)] - visits[k]) % n, k)
+                for k in range(len(visits))]
+        _, k = max(gaps)
+        first = visits[(k + 1) % len(visits)]
+        shift = (first - n // 3) % n
+        worker = worker[shift:] + worker[:shift]
+        visits = [i for i, w in enumerate(worker) if w is P]
+    f, l = visits[0], visits[-1]
+
+    counts = {}
+    for w in worker:
+        counts[id(w)] = counts.get(id(w), 0) + 1
+
+    def clean(w, side):
+        return (w is not P and w.get('side') == side and not w.get('filled')
+                and not w.get('corner') and not w.get('corner_fill')
+                and counts[id(w)] == 1)
+
+    def unrotate(ws):
+        if not shift:
+            return ws
+        k = (n - shift) % n            # original index 0, if it survived
+        orig0 = (worker[k] if k < len(worker) else None)
+        j = next((i for i, w in enumerate(ws) if w is orig0), None)
+        return ws if j is None else ws[j:] + ws[:j]
+
+    def bound(indices, mate):
+        """Window end: walking out from the corner, the clean inner rows met
+        before reaching another corner's pins; prefer one at least
+        _CORNER_REACH spacings from P (room to spread the turn), else one
+        spacing, else the nearest."""
+        cands = []
+        for i in indices:
+            if not (0 <= mate(i) < len(worker)):
+                break
+            w = worker[i]
+            if w is not P and (w.get('corner') or w.get('corner_fill')):
+                break                  # a neighbouring corner: stop here
+            m = worker[mate(i)]
+            # The outer anchor never moves, so it may belong to a neighbouring
+            # corner (its apex or re-spaced pins) — it just mustn't be reused.
+            if clean(w, inner) and m is not P and m.get('side') == outer \
+                    and not m.get('filled') and counts[id(m)] == 1:
+                cands.append(i)
+        for factor in (_CORNER_REACH, 1.0):
+            for i in cands:
+                w = worker[i]
+                if math.hypot(w['x'] - P['x'], w['y'] - P['y']) >= factor * spacing:
+                    return i
+        return cands[0] if cands else None
+
+    A = bound(range(f - 1, max(0, f - _CORNER_SEARCH) - 1, -1), lambda i: i - 1)
+    B = bound(range(l + 1, min(len(worker), l + _CORNER_SEARCH)), lambda i: i + 1)
+    if A is None or B is None:
+        return unrotate(worker)
+
+    inside = worker[A + 1:B]
+    outs = [w for w in inside if w.get('side') == outer]
+    if not outs:
+        return unrotate(worker)
+    apex = min(outs, key=lambda w: (w['x'] - spike[0]) ** 2 + (w['y'] - spike[1]) ** 2)
+    # Never rebuild across another corner (its notch, apex or re-spaced pins).
+    if any((w.get('corner') or w.get('corner_fill'))
+           and w is not P and w is not apex for w in inside):
+        return unrotate(worker)
+    # Don't remove a pin the worker also uses outside the window.
+    window_ids = {id(w) for w in inside}
+    elsewhere = {id(w) for w in worker[:A + 1] + worker[B:]}
+    if window_ids & elsewhere - {id(P)}:
+        return unrotate(worker)
+
+    polys = []
+    for poly in (left_edge, right_edge):
+        pts = [(float(x), float(y)) for x, y in poly]
+        if len(pts) >= 2:
+            polys.append((pts, _polyline_cum(pts)))
+    if not polys:
+        return unrotate(worker)
+
+    def edge_path(p, q):
+        """(points-at(t) fn, length) along the drawn edge holding p and q."""
+        best = None
+        for pts, cum in polys:
+            ap, dp = _project_arc(pts, cum, (p['x'], p['y']))
+            aq, dq = _project_arc(pts, cum, (q['x'], q['y']))
+            if best is None or dp + dq < best[0]:
+                best = (dp + dq, pts, cum, ap, aq)
+        off, pts, cum, ap, aq = best
+        if off > 0.3 * spacing:
+            return None
+        total = cum[-1]
+        fwd = aq - ap
+        if closed:
+            fwd %= total
+            if fwd > total / 2.0:
+                fwd -= total
+        def at(t):
+            a = ap + fwd * t
+            if closed:
+                a %= total
+            return _point_at_arc(pts, cum, a)
+        return at, abs(fwd)
+
+    def pick_n(L_in, L_out):
+        best = None
+        for k in range(_CORNER_MAX_EXTRA + 1):
+            si, so = L_in / (k + 1), L_out / (k + 2)
+            if si <= 0 or so <= 0:
+                break
+            cost = math.log(si / spacing) ** 2 + math.log(so / spacing) ** 2
+            if best is None or cost < best[0]:
+                best = (cost, k)
+        return best[1] if best else 0
+
+    def new_pin(at, t, side, arc0, arc1):
+        x, y = at(t)
+        return {'x': x, 'y': y, 'side': side, 'corner': False,
+                'corner_fill': True, 'arc': arc0 + (arc1 - arc0) * t}
+
+    A_pin, Oa, B_pin, Ob = worker[A], worker[A - 1], worker[B], worker[B + 1]
+    paths = (edge_path(A_pin, P), edge_path(Oa, apex),
+             edge_path(P, B_pin), edge_path(apex, Ob))
+    if any(p is None for p in paths):
+        return unrotate(worker)
+    (in1, Li1), (out1, Lo1), (in2, Li2), (out2, Lo2) = paths
+    n1, n2 = pick_n(Li1, Lo1), pick_n(Li2, Lo2)
+
+    # Before the apex: A, O1, J1, …, On1, Jn1, On1+1, P, apex
+    J1 = [new_pin(in1, (k + 1) / (n1 + 1), inner, A_pin['arc'], P['arc'])
+          for k in range(n1)]
+    O1 = [new_pin(out1, (k + 1) / (n1 + 2), outer, Oa['arc'], apex['arc'])
+          for k in range(n1 + 1)]
+    # After the apex: apex, P, O'1, J'1, …, J'n2, O'n2+1, B
+    J2 = [new_pin(in2, (k + 1) / (n2 + 1), inner, P['arc'], B_pin['arc'])
+          for k in range(n2)]
+    O2 = [new_pin(out2, (k + 1) / (n2 + 2), outer, apex['arc'], Ob['arc'])
+          for k in range(n2 + 1)]
+
+    seq = []
+    for k in range(n1 + 1):
+        seq.append(O1[k])
+        if k < n1:
+            seq.append(J1[k])
+    seq += [P, apex, P]
+    for k in range(n2 + 1):
+        seq.append(O2[k])
+        if k < n2:
+            seq.append(J2[k])
+
+    gone = {id(w) for w in inside} - {id(P), id(apex)}
+    pins[:] = [p for p in pins if id(p) not in gone]
+    pins.extend(J1 + O1 + J2 + O2)
+    return unrotate(worker[:A + 1] + seq + worker[B:])
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
