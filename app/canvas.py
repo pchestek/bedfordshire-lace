@@ -523,6 +523,9 @@ class LaceCanvas(QGraphicsView):
                 item = ClothFigureItem(element)
             else:
                 continue
+            if hasattr(element, 'new_pairs'):        # pairs added at its ends
+                from app.elements.base_element import load_new_pairs
+                element.new_pairs = load_new_pairs(ed.get('new_pairs'))
             self._scene.addItem(item)
             self.add_element(element, item)
         self._junction_markers = [
@@ -1194,6 +1197,11 @@ class LaceCanvas(QGraphicsView):
 
     def _on_undo_redo(self):
         """Rebuild tool handles + derived state after any undo/redo."""
+        self.recompute_derived()
+
+    def recompute_derived(self):
+        """Re-derive narrowing, junctions, threads, labels etc. from the
+        elements' current state, and refresh the active tool's handles."""
         attach = self.snapshot_connector_attachments()
         self.recompute_start_anchors()
         self.recompute_merge_pairs()

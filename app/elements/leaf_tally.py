@@ -5,7 +5,8 @@ from PySide6.QtCore import QRectF, QPointF, Qt
 from PySide6.QtGui import QPen, QBrush, QColor, QPainterPath, QTransform
 from PySide6.QtWidgets import QGraphicsItem
 
-from app.elements.base_element import LaceElement, _rot
+from app.elements.base_element import (LaceElement, _rot, draw_new_pairs_labels,
+                                       load_new_pairs, new_pairs_state)
 from app.constants import TRAIL_LINE_WIDTH_MM, PINHOLE_RADIUS_MM, SELECTION_COLOR
 
 
@@ -72,6 +73,9 @@ class LeafTally(LaceElement):
         # Working order at each endpoint — manual via ▶ marker.
         self.direction_pin1 = 'entry'
         self.direction_pin2 = 'exit'
+        # {end: n} — n of the pairs entering at that end were added there
+        # (Pair Flow `+`) rather than taken from the trail (see base_element).
+        self.new_pairs = {}
 
     def direction_endpoints(self):
         """Yield (x, y, dir_unit_x, dir_unit_y, state, endpoint_id) per end."""
@@ -95,6 +99,7 @@ class LeafTally(LaceElement):
     def flip_direction(self, endpoint_id):
         self.direction_pin1 = 'exit' if self.direction_pin1 == 'entry' else 'entry'
         self.direction_pin2 = 'exit' if self.direction_pin2 == 'entry' else 'entry'
+        self.new_pairs = {}     # entry/exit swapped: the old counts no longer apply
 
 
 class LeafTallyItem(QGraphicsItem):
@@ -129,6 +134,7 @@ class LeafTallyItem(QGraphicsItem):
             'leaf_width': lf.leaf_width,
             'direction_pin1': lf.direction_pin1,
             'direction_pin2': lf.direction_pin2,
+            **new_pairs_state(lf),
         }
 
     def set_state(self, state):
@@ -138,6 +144,7 @@ class LeafTallyItem(QGraphicsItem):
         lf.leaf_width = state['leaf_width']
         lf.direction_pin1 = state.get('direction_pin1', 'entry')
         lf.direction_pin2 = state.get('direction_pin2', 'exit')
+        lf.new_pairs = load_new_pairs(state.get('new_pairs'))
         self.prepareGeometryChange()
         self._build()
         self.update()
@@ -247,6 +254,7 @@ class LeafTallyItem(QGraphicsItem):
         from app import render_state
         if not render_state.output_rendering:
             self._draw_direction_markers(painter)
+            draw_new_pairs_labels(painter, self.element, color)
 
     def _draw_direction_markers(self, painter):
         APEX = 2.0

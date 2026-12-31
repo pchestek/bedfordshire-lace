@@ -5,7 +5,8 @@ from PySide6.QtCore import QRectF, QPointF, Qt
 from PySide6.QtGui import QPen, QBrush, QColor, QPainterPath
 from PySide6.QtWidgets import QGraphicsItem
 
-from app.elements.base_element import LaceElement, _rot
+from app.elements.base_element import (LaceElement, _rot, draw_new_pairs_labels,
+                                       load_new_pairs, new_pairs_state)
 from app.constants import TRAIL_LINE_WIDTH_MM, PICOT_RADIUS_MM, SELECTION_COLOR
 from app.thread_settings import pin_spacing_mm, pair_width_mm, plait_half_width_mm
 
@@ -46,6 +47,9 @@ class Plait(LaceElement):
         # Working order at each endpoint — manual via ▶ marker (PairFlowTool).
         self.direction_start = 'entry'
         self.direction_end   = 'exit'
+        # {end: n} — n of the pairs entering at that end were added there
+        # (Pair Flow `+`) rather than taken from the trail (see base_element).
+        self.new_pairs = {}
 
     def direction_endpoints(self):
         """Yield (x, y, dir_unit_x, dir_unit_y, state, endpoint_id) per end."""
@@ -69,6 +73,7 @@ class Plait(LaceElement):
     def flip_direction(self, endpoint_id):
         self.direction_start = 'exit' if self.direction_start == 'entry' else 'entry'
         self.direction_end   = 'exit' if self.direction_end   == 'entry' else 'entry'
+        self.new_pairs = {}     # entry/exit swapped: the old counts no longer apply
 
     def toggle_picot(self, t: float, side: int):
         """Add a picot at (t, side) if absent; remove it if already present."""
@@ -128,6 +133,7 @@ class PlaitItem(QGraphicsItem):
             'picots': [(pic.t, pic.side) for pic in p.picots],
             'direction_start': p.direction_start,
             'direction_end':   p.direction_end,
+            **new_pairs_state(p),
         }
 
     def set_state(self, state):
@@ -137,6 +143,7 @@ class PlaitItem(QGraphicsItem):
         p.picots = [Picot(t, s) for t, s in state['picots']]
         p.direction_start = state.get('direction_start', 'entry')
         p.direction_end   = state.get('direction_end',   'exit')
+        p.new_pairs = load_new_pairs(state.get('new_pairs'))
         self.prepareGeometryChange()
         self.update()
 
@@ -226,6 +233,7 @@ class PlaitItem(QGraphicsItem):
         from app import render_state
         if not render_state.output_rendering:
             self._draw_direction_markers(painter)
+            draw_new_pairs_labels(painter, self.element, color)
 
     def _draw_direction_markers(self, painter):
         APEX = 2.0

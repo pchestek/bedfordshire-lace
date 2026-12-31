@@ -184,6 +184,52 @@ class SetThreadCommand(QUndoCommand):
         self._canvas.apply_thread(self._old, restore_states=self._before)
 
 
+def capture_document(canvas):
+    """Snapshot every element's state PLUS each trail's derived narrowing
+    (`implicit_events`, not part of a trail's own state).
+
+    Changing a plait/tally direction or adding/cutting pairs re-derives the
+    narrowing, which moves pins and the connector ends sitting on them.
+    Restoring only the edited element would leave the trails in the new
+    layout with the ends back in the old one, so re-attaching them on undo
+    picks the wrong pins (it shows at corners, where the notch pin moves)."""
+    from app.elements.trail import Trail
+    snap = []
+    for elem, item in canvas._elements:
+        implicit = ([dict(e) for e in elem.implicit_events]
+                    if isinstance(elem, Trail) else None)
+        snap.append((elem, item, copy.deepcopy(item.get_state()), implicit))
+    return snap
+
+
+class DocumentStateCommand(QUndoCommand):
+    """Undo/redo by restoring whole-document snapshots from capture_document.
+    The undo stack's indexChanged handler then re-derives everything from a
+    layout that matches the restored connector ends."""
+
+    def __init__(self, before, after, description="Edit"):
+        super().__init__(description)
+        self._before = before
+        self._after = after
+
+    @staticmethod
+    def _apply(snap):
+        for elem, item, state, implicit in snap:
+            if implicit is not None:
+                elem.implicit_events = [dict(e) for e in implicit]
+            item.set_state(copy.deepcopy(state))
+
+    def redo(self):
+        self._apply(self._after)
+
+    def undo(self):
+        self._apply(self._before)
+
+
+def snapshots_differ(before, after):
+    return any(b[2] != a[2] or b[3] != a[3] for b, a in zip(before, after))
+
+
 class SetTrailPairsCommand(QUndoCommand):
     """Change an existing trail's starting pair count in place (edit-after-draw).
 

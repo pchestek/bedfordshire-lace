@@ -28,6 +28,7 @@ import math
 from collections import deque
 from dataclasses import dataclass, field
 from app.thread_settings import pin_spacing_mm, pair_width_mm, plait_half_width_mm
+from app.elements.base_element import PAIRS_PER_END, new_pairs_at
 
 _CONN_SNAP_MM = 3.0   # matches SNAP_RADIUS_MM in trail tool
 _ENDPOINT_EPS_MM = 0.5  # a trail pin this close to waypoint[0]/[-1] is an endpoint
@@ -189,7 +190,11 @@ def connector_trail_events(elements):
                        and not _near_trail_end(tp['trail'], tp['x'], tp['y'])]
         if not side_tports:
             continue
-        delta = sum(2 if cp['state'] == 'exit' else -2 for cp in j.cports)
+        # Pairs added at the pin go into a connector starting there first:
+        # only the rest of its pairs are taken from the trail.
+        delta = sum(PAIRS_PER_END if cp['state'] == 'exit' else
+                    -(PAIRS_PER_END - new_pairs_at(cp['elem'], cp['loc']))
+                    for cp in j.cports)
         if delta == 0:
             continue
         for tp in side_tports:
@@ -404,6 +409,7 @@ def trace_pattern(canvas):
         j = None if force_fresh else conn_port_j.get((id(conn), eloc))
         feeders_here = [] if j is None else [
             cp for cp in j.cports if cp['elem'] is not conn and cp['state'] == 'exit']
+        added = new_pairs_at(conn, eloc)   # pairs added at this pin go in first
         if j is None:
             pair_ids = fresh(2)
         elif feeders_here and j.tports:
@@ -422,8 +428,8 @@ def trace_pattern(canvas):
             tp = j.tports[0]                          # take from a trail's passives
             if id(tp['trail']) not in done:
                 return False
-            pair_ids = take_from_pool(tp['trail'], tp['side'], 2,
-                                      at=(tp['x'], tp['y']))
+            pair_ids = fresh(added) + take_from_pool(
+                tp['trail'], tp['side'], 2 - added, at=(tp['x'], tp['y']))
         else:
             feeders = [cp for cp in j.cports
                        if cp['elem'] is not conn and cp['state'] == 'exit']
