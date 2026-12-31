@@ -581,8 +581,11 @@ class Trail(LaceElement):
             else:
                 step = (r + lead) if r <= half else (r - lead)
             (fwd if r <= half else bwd).append((step, delta, e.get('side')))
-        fwd.sort()
-        bwd.sort(reverse=True)
+        # Sort by position only: two events at the same step (e.g. pairs added
+        # and a connector's at one corner pin) would otherwise compare their
+        # sides, and None vs 'b' raises.
+        fwd.sort(key=lambda ev: (ev[0], ev[1]))
+        bwd.sort(key=lambda ev: (ev[0], ev[1]), reverse=True)
         pw = pair_width_mm()
         base = (max(1, self.effective_starting_pairs() - 1) * pw) / 2.0
 
