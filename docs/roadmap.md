@@ -6,7 +6,7 @@ flow through the whole design.
 
 Status legend: ✅ done · 🔵 in progress · ⏸ paused · ⬜ planned.
 
-_Last updated 2026-12-30._  **New session? Read [Where we are now](#where-we-are-now-2026-12-30) at the bottom first, then [dev-notes.md](dev-notes.md) for how to run and test.**
+_Last updated 2026-12-31._  **New session? Read [Where we are now](#where-we-are-now-2026-12-31) at the bottom first, then [dev-notes.md](dev-notes.md) for how to run and test.**
 
 ---
 
@@ -223,7 +223,7 @@ Not reflected in the older sections above:
   select elements by touching their line; Shift = 15° steps for tallies and
   rotation; ruler units; start page; one-page cheat sheet
   (`lace-cheatsheet.html` — keep it updated when keys/behaviour change).
-- **2026-12-30 (this session):**
+- **2026-12-30:**
   - **Sharp-corner pin spacing** (`pinholes._rebalance_corner`): the inner
     corner pin is used exactly twice (either side of the outer apex) and the
     pins either side are re-spaced (inner a little closer, outer a little
@@ -244,27 +244,54 @@ Not reflected in the older sections above:
   - Fixed a segfault on opening (exception in a paint method — see
     dev-notes.md) and a sort crash in `_closed_width_fn`.
   - Pushed to GitHub `main` (commits e44448e, 68b5fbe, 9e3138d).
+- **2026-12-31:**
+  - User confirmed the 2026-12-30 Pair Flow changes work in-app.
+  - **Tie-off** needs no new feature: Pair Flow `−` at the pin where a
+    tally/plait's pairs arrive throws pairs out (the cut cancels the widening).
+  - **Thread layer rework** (`thread_tracer.trace_pattern_full`): each
+    trail's passives followed along it in working order (`_Lane`, per half
+    of a Start Point loop); leaving connectors take edge passives, arriving
+    pairs join at their edge, `+` adds to the middle, `−` throws out
+    **centre** passives (user's lace rule) and records a `TieOff`, drawn as a
+    coloured ✕ on the thread layer (prints with it).  Where a tally and
+    plait meet and new ones leave, pairs **cross**: tally → next tally,
+    plait → next plait (user's rule; `share_out`).  Net-zero pins are
+    pass-throughs; cycles (loops with no Start Point) resolved by deferring.
+    Known issues #4, #5 fixed.
+  - Running pair-count labels on a Start Point loop now counted per half;
+    a cut at a connector's pin counts after its pairs join; labels sit
+    outside the trail.
+  - **Scaling / moving** (known issue #6): ends put back on pins after
+    scale/rotate; Start Point + merge/split markers carried with their
+    trails on move/nudge/scale/rotate; one whole-document undo step;
+    tallies keep their width/length proportion (user's call).
+  - Pushed to GitHub `main` (commits 012415c, 953616b).
 
-## Where we are now (2026-12-30)
+## Where we are now (2026-12-31)
 
 Arcs 1–2 done; arc 3 (thread layer) Phase C M1–M3 done; arc 4 element types
 all built.  The user is actively designing a real piece —
 `leaf_tally_bookmark_2.blace` (closed 7+7 loop border with a Start Point,
-leaf tallies + plaits inside; the user has added +2 new pairs at the
-top-left tally and at plait #18's start).  Work is driven by what they hit
-while making it.
+leaf tallies + plaits inside; currently no added pairs or cuts on it — the
+earlier +2 new pairs are gone).  Work is driven by what they hit while
+making it.  Lace rules the user gave are in memory (cut = centre passive;
+pairs cross at tally/plait junctions).
 
-**Not yet confirmed in-app by the user** (tested headlessly only): the
-2026-12-30 Pair Flow changes — pin click vs arrow, undo, one-pair `+`
-feeding a tally, ring following the pin.  Ask how it went.
+**Not yet confirmed in-app by the user** (tested headlessly only) — ask how
+it went:
+- Thread layer: blue/green pairs crossing down the bookmark's centre chain;
+  ✕ tie-off marks after a `−` at a tally's arriving pin.
+- Scaling: ends stay on pins, Start Point stays on the loop (border still
+  narrows), tallies keep their shape, one undo per scale.
 
 **Open threads / candidate next steps** (none started):
-1. ~~Tie-off option~~ — not needed (user, 2026-12-31): Pair Flow `−` at the
-   pin where a tally/plait's pairs arrive already ties them off (the cut
-   cancels the widening; checked headlessly on the bookmark).  The thread
-   layer doesn't show it yet — that's #2.
-2. ~~Thread layer ignores trail add/cut events~~ — fixed 2026-12-31 (known-issues #4): passives followed along the trail in working order, tie-offs drawn as ✕.  Also fixed #5: where a tally and plait meet and new ones leave, the pairs cross — tally pairs go on to the next tally, plait pairs to the next plait (user's rule).
-3. `+N` label drifts off its pin near corners — known-issues #3 (cosmetic).
-4. Still TODO from Phase C: per-junction `routing_override` persistence.
-5. Print output: "Working diagram" vs "Pricking" export modes (section 5).
-6. Known issue #1 (beak cusps) still open.
+1. Shrinking a lot can put two pieces on neighbouring pins (2.4 mm); ends
+   within 3 mm (`_CONN_SNAP_MM`) count as one joining point and merge —
+   see known-issues #6.  Not raised by the user yet.
+2. `+N` label drifts off its pin near corners — known-issues #3 (cosmetic).
+3. Still TODO from Phase C: per-junction `routing_override` persistence.
+4. Print output: "Working diagram" vs "Pricking" export modes (section 5) —
+   today the thread layer prints when it's on, which is the working diagram.
+5. Known issue #1 (beak cusps) still open.
+6. Minor: a Python traceback ("LaceCanvas already deleted") prints when the
+   app quits with the Select tool's handles showing — pre-existing, harmless.
