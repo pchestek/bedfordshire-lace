@@ -285,9 +285,103 @@ def _split_slice(mj, trail, merged):
 
 # ── Tracing ──────────────────────────────────────────────────────────────────
 
+@dataclass
+class TieOff:
+    """A pair thrown out (tied off) where the trail narrows by a free cut.
+    (x, y) is where the mark is drawn: the trail's middle at the cut, since
+    the pair thrown out is one of the centre passives."""
+    pair_id: int
+    color: str
+    x: float
+    y: float
+
+
+class _Lane:
+    """One run of passives worked along a trail: the whole of an open trail,
+    or one half of a loop worked both ways from its Start Point.  `dq` holds
+    the passive pair ids from the a-edge to the b-edge; `events` are what
+    happens along the way, in working order, and `i` is how far it has got."""
+
+    def __init__(self, trail, passives, events):
+        self.trail = trail
+        self.worker = None
+        self.dq = deque(passives)
+        self.events = events
+        self.i = 0
+
+    @property
+    def finished(self):
+        return self.i >= len(self.events)
+
+
+def _kind(elem):
+    """'plait' or 'tally' — pairs keep to their kind at a crossing."""
+    from app.elements.plait import Plait
+    return 'plait' if isinstance(elem, Plait) else 'tally'
+
+
+def _is_passthrough(j, tp):
+    """True if at this trail pin as many pairs arrive from connectors as
+    leave in others (net zero, like auto-narrow), away from the trail's own
+    start: the arriving pairs just carry on."""
+    if tp['kind'] == 'entry':
+        return False
+    arrive = sum(1 for cp in j.cports if cp['state'] == 'exit')
+    if not arrive:
+        return False
+    delta = sum(PAIRS_PER_END if cp['state'] == 'exit' else
+                -(PAIRS_PER_END - new_pairs_at(cp['elem'], cp['loc']))
+                for cp in j.cports)
+    return delta == 0
+
+
+def _across(polyline, xy):
+    """Unit vector square to `polyline` at the point nearest xy."""
+    best, best_d2 = (0.0, 1.0), float('inf')
+    px, py = xy
+    for (x1, y1), (x2, y2) in zip(polyline, polyline[1:]):
+        dx, dy = x2 - x1, y2 - y1
+        L2 = dx * dx + dy * dy
+        if L2 == 0:
+            continue
+        t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / L2))
+        d2 = (x1 + t * dx - px) ** 2 + (y1 + t * dy - py) ** 2
+        if d2 < best_d2:
+            L = math.sqrt(L2)
+            best, best_d2 = (-dy / L, dx / L), d2
+    return best
+
+
+def _closest_point(polyline, xy):
+    """The point of `polyline` nearest xy."""
+    best, best_d2 = None, float('inf')
+    px, py = xy
+    for (x1, y1), (x2, y2) in zip(polyline, polyline[1:]):
+        dx, dy = x2 - x1, y2 - y1
+        L2 = dx * dx + dy * dy
+        t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / L2))
+        qx, qy = x1 + t * dx, y1 + t * dy
+        d2 = (qx - px) ** 2 + (qy - py) ** 2
+        if d2 < best_d2:
+            best, best_d2 = (qx, qy), d2
+    return best if best is not None else (px, py)
+
+
 def trace_pattern(canvas):
     """Return list[PairPath] for all traceable elements in the canvas."""
-    from app.elements.trail import Trail
+    return trace_pattern_full(canvas)[0]
+
+
+def trace_pattern_full(canvas):
+    """Return (list[PairPath], list[TieOff]) for the canvas.
+
+    Each trail's passive pairs are followed along the trail in working order
+    (per half for a loop with a Start Point): a tally/plait leaving takes the
+    passives nearest its edge, pairs arriving join the passives at that edge,
+    `+` adds fresh pairs to the middle and `−` throws out pairs from the
+    middle of the passives (tied off — the lacemaker's rule, 2026-12-31)."""
+    from app.elements.trail import (Trail, _polyline_arcs, _nearest_arc,
+                                    _event_at_junction)
 
     elements = list(canvas._elements)
     trails = [e for e, _ in elements if isinstance(e, Trail)]
@@ -299,12 +393,16 @@ def trace_pattern(canvas):
     # Index: which junction touches each connector endpoint / trail endpoint.
     conn_port_j = {}    # (id(conn), loc) -> _RJ
     trail_end_j = {}    # (id(trail), 'start'/'end') -> _RJ
+    trail_juncs = {}    # id(trail) -> [(j, tport)] — junctions worked on that trail
     for j in junctions:
         for cp in j.cports:
             conn_port_j[(id(cp['elem']), cp['loc'])] = j
         for tp in j.tports:
             if tp['endloc'] is not None:
                 trail_end_j[(id(tp['trail']), tp['endloc'])] = j
+        if j.tports:
+            tp = j.tports[0]
+            trail_juncs.setdefault(id(tp['trail']), []).append((j, tp))
 
     # Explicit merge/split markers → trail-to-trail junctions (M2).
     markers = getattr(canvas, '_junction_markers', [])
@@ -321,37 +419,251 @@ def trace_pattern(canvas):
         next_id[0] += n
         return ids
 
-    pools = {}       # id(trail) -> deque of passive ids, a-side ... b-side
+    lanes = {}       # id(trail) -> [_Lane, ...]
+    leave_ids = {}   # (id(conn), loc) -> pair ids it takes where it leaves a trail
     conn_ids = {}    # id(conn)  -> [pair_id, pair_id]
     trail_out_ids = {}  # id(trail) -> [pair_id, ...] this trail hands off at its ends
     done = set()     # id(elem) traced
     paths = []
+    tie_offs = []
 
     def _trail_entry_loc(trail):
         if trail.closed:
             return 'start'
         return 'start' if trail.direction_start == 'entry' else 'end'
 
-    def take_from_pool(trail, side, k, at=None):
-        """Pop k passive ids from the edge nearest `side` ('a' = front, 'b' =
-        back); top up with fresh ids if the pool is exhausted.  A loop worked
-        in two halves has a pool per half — `at` (x, y) picks the half."""
-        dq = pools.get(id(trail))
-        if isinstance(dq, dict):                     # two-half loop
-            half = 'fwd'
-            if at is not None:
-                r = (dq['near'](at) - dq['s0']) % dq['L']
-                half = 'fwd' if r <= dq['L'] / 2.0 else 'bwd'
-            dq = dq[half]
+    # ── Lanes: the passives worked along each trail ──────────────────────────
+
+    def lane_key(trail, halves):
+        """xy -> (lane name, position along that lane in working order)."""
+        if halves is not None:
+            _f, _b, near, s0, L = halves
+
+            def key(xy):
+                r = (near(xy) - s0) % L
+                return ('fwd', r) if r <= L / 2.0 else ('bwd', L - r)
+            return key
+        pts = list(trail.centerline or [])
+        if len(pts) < 2:
+            return lambda xy: ('main', 0.0)
+        arcs = _polyline_arcs(pts)
+        total = arcs[-1]
+        rev = not trail.closed and _trail_entry_loc(trail) == 'end'
+
+        def key(xy):
+            a = _nearest_arc(pts, arcs, xy)
+            return ('main', total - a if rev else a)
+        return key
+
+    def build_lanes(trail, starts, halves):
+        """starts: {lane name: passive ids}.  Sort the trail's junctions and
+        free add/cut events into their lanes, in working order; at one pin the
+        junction comes first (pairs arriving join, then any are thrown out)."""
+        key = lane_key(trail, halves)
+        evs = {name: [] for name in starts}
+        for j, tp in trail_juncs.get(id(trail), []):
+            if _is_passthrough(j, tp):
+                continue          # settled by settle_passthrough, not the lane
+            name, pos = key((tp['x'], tp['y']))
+            evs.setdefault(name, []).append((round(pos, 2), 0, ('j', j, tp)))
+        jpins = [{'x': tp['x'], 'y': tp['y']} for _j, tp in trail_juncs.get(id(trail), [])]
+        for e in trail.free_events:
+            # At a connector's pin (matched by distance: the stored point can
+            # drift from the moved pin) the event comes after the connector.
+            at = _event_at_junction(e, jpins) or e
+            name, pos = key((at['x'], at['y']))
+            evs.setdefault(name, []).append((round(pos, 2), 1, ('f', e)))
         out = []
-        if dq is not None:
-            for _ in range(k):
-                if not dq:
-                    break
-                out.append(dq.pop() if side == 'b' else dq.popleft())
-        if len(out) < k:
-            out += fresh(k - len(out))
-        return out
+        for name, ids in starts.items():
+            ev = [x[2] for x in sorted(evs.get(name, []), key=lambda x: x[:2])]
+            out.append(_Lane(trail, ids, ev))
+        lanes[id(trail)] = out
+
+    def share_out(j, arrivals, use_arrivals=True):
+        """Share the arriving pairs at junction `j` among the connectors
+        leaving it.  The lacemaker's rule (2026-12-31): the pairs CROSS and keep
+        to their kind — a tally's pairs go on to the next tally, a plait's to
+        the next plait; any left over are shared out in order.  Returns
+        ({(id(elem), loc): ids}, leftover ids); a leaver may get fewer than
+        it needs — the caller makes up the rest."""
+        by_kind = {}
+        order = []
+        if use_arrivals:
+            for cp in arrivals:
+                ids = list(conn_ids.get(id(cp['elem']), []))
+                by_kind.setdefault(_kind(cp['elem']), []).append(ids)
+                order.append(ids)
+        got = {}
+        leavers = [cp for cp in j.cports if cp['state'] == 'entry']
+        for cp in leavers:
+            need = PAIRS_PER_END - new_pairs_at(cp['elem'], cp['loc'])
+            mine = []
+            for ids in by_kind.get(_kind(cp['elem']), []):
+                while ids and len(mine) < need:
+                    mine.append(ids.pop(0))
+            got[(id(cp['elem']), cp['loc'])] = mine
+        for cp in leavers:                      # then whatever is left, in order
+            need = PAIRS_PER_END - new_pairs_at(cp['elem'], cp['loc'])
+            mine = got[(id(cp['elem']), cp['loc'])]
+            for ids in order:
+                while ids and len(mine) < need:
+                    mine.append(ids.pop(0))
+        leftover = [pid for ids in order for pid in ids]
+        return got, leftover
+
+    def settle_at(j):
+        """Settle every leaver at `j` from the arriving pairs alone (fresh
+        pairs make up any shortfall).  False if an arrival isn't traced yet."""
+        arrivals = [cp for cp in j.cports if cp['state'] == 'exit']
+        if any(id(cp['elem']) not in done for cp in arrivals):
+            return False
+        got, _left = share_out(j, arrivals)
+        for cp in j.cports:
+            if cp['state'] != 'entry':
+                continue
+            key = (id(cp['elem']), cp['loc'])
+            need = PAIRS_PER_END - new_pairs_at(cp['elem'], cp['loc'])
+            leave_ids[key] = fresh(PAIRS_PER_END - need) + got[key] + \
+                fresh(need - len(got[key]))
+        return True
+
+    def settle_passthrough(j):
+        """At a pin where exactly as many pairs arrive from tallies/plaits as
+        leave in others, the arriving pairs carry straight on and the trail is
+        untouched (no width change either).  False if still waiting."""
+        return settle_at(j)
+
+    def take(lane, side, k):
+        """k passives from the edge nearest `side`; fresh if run out."""
+        out = []
+        for _ in range(k):
+            if not lane.dq:
+                break
+            out.append(lane.dq.pop() if side == 'b' else lane.dq.popleft())
+        return out + fresh(k - len(out))
+
+    def put(lane, side, ids):
+        """Lay ids in at the `side` edge ('a'/'b'), or the middle (None)."""
+        if side == 'b':
+            lane.dq.extend(ids)
+        elif side == 'a':
+            lane.dq.extendleft(reversed(ids))
+        else:
+            mid = len(lane.dq) // 2
+            for k, pid in enumerate(ids):
+                lane.dq.insert(mid + k, pid)
+
+    deferred = set()   # id(event) put off to the end of its lane once
+
+    def ready(ev):
+        return ev[0] != 'j' or all(id(cp['elem']) in done
+                                   for cp in ev[1].cports if cp['state'] == 'exit')
+
+    def step(lane, force=False):
+        """Work the lane's next event.  False (nothing changed) if it needs
+        pairs from a connector not traced yet.  With `force` (everything else
+        is stuck: a cycle, e.g. a loop with no Start Point, which has no real
+        beginning) the event is first put off to the end of the lane so the
+        rest can go on; only if it is stuck again is the connector traced
+        with fresh pairs."""
+        ev = lane.events[lane.i]
+        if ev[0] == 'j':
+            _k, j, tp = ev
+            arrivals = [cp for cp in j.cports if cp['state'] == 'exit']
+            if any(id(cp['elem']) not in done for cp in arrivals):
+                if not force:
+                    return False
+                # Work the first later event that is ready, if any, then
+                # come back to this one.
+                for k in range(lane.i + 1, len(lane.events)):
+                    if ready(lane.events[k]):
+                        lane.events.insert(lane.i, lane.events.pop(k))
+                        return step(lane)
+                if id(ev) not in deferred:
+                    deferred.add(id(ev))
+                    lane.events.append(lane.events.pop(lane.i))
+                    return True
+            for cp in arrivals:
+                if id(cp['elem']) not in done:
+                    trace_conn(cp['elem'], force_fresh=True)
+                    done.add(id(cp['elem']))
+            # Arriving pairs carry straight on into connectors leaving here
+            # first — except at the trail's own start, where they are its
+            # starting pairs, already counted.
+            shared, A = share_out(j, arrivals, use_arrivals=tp['kind'] != 'entry')
+            for cp in j.cports:
+                if cp['state'] != 'entry':
+                    continue
+                added = new_pairs_at(cp['elem'], cp['loc'])
+                need = PAIRS_PER_END - added
+                got = shared[(id(cp['elem']), cp['loc'])]
+                if len(got) < need:
+                    got += take(lane, tp['side'], need - len(got))
+                leave_ids[(id(cp['elem']), cp['loc'])] = fresh(added) + got
+            # The rest join the trail's passives at their edge — only where the
+            # trail widens for them (a mid-edge join, as auto-narrow sees it).
+            if A and tp['kind'] == 'side' and \
+                    not _near_trail_end(tp['trail'], tp['x'], tp['y']):
+                put(lane, tp['side'], A)
+        else:
+            e = ev[1]
+            if e['is_cut']:
+                cut = []
+                for _ in range(int(e['count'])):
+                    if not lane.dq:
+                        break
+                    mid = len(lane.dq) // 2
+                    cut.append(lane.dq[mid])
+                    del lane.dq[mid]
+                add_tie_offs(lane.trail, e, cut)
+            else:
+                put(lane, None, fresh(int(e['count'])))
+        lane.i += 1
+        return True
+
+    def add_tie_offs(trail, e, cut):
+        """Marks for the pairs thrown out at free cut `e`: in the middle of
+        the band at that pin (half-way to the nearest pin on the other edge —
+        not the centreline, which one-sided narrowing leaves off-centre),
+        side by side across the trail if several."""
+        if not cut:
+            return
+        pins = [p for p in trail.pin_positions if not p.get('suppressed')]
+        if not pins:
+            return
+        pin = min(pins, key=lambda p: math.hypot(p['x'] - e['x'], p['y'] - e['y']))
+        other = [p for p in pins if p.get('side') != pin.get('side')]
+        if other:
+            opp = min(other, key=lambda p: math.hypot(p['x'] - pin['x'], p['y'] - pin['y']))
+        else:
+            cx, cy = _closest_point(list(trail.centerline or [(pin['x'], pin['y'])]),
+                                    (pin['x'], pin['y']))
+            opp = {'x': 2 * cx - pin['x'], 'y': 2 * cy - pin['y']}
+        mx, my = (pin['x'] + opp['x']) / 2.0, (pin['y'] + opp['y']) / 2.0
+        # Spread several marks straight across the trail (square to its
+        # direction), not along the pin-to-pin line, which slants at a taper.
+        ux, uy = _across(list(trail.centerline or []), (mx, my))
+        if (pin['x'] - opp['x']) * ux + (pin['y'] - opp['y']) * uy < 0:
+            ux, uy = -ux, -uy
+        gap = 1.5
+        for k, pid in enumerate(cut):
+            o = (k - (len(cut) - 1) / 2.0) * gap
+            tie_offs.append(TieOff(pair_id=pid,
+                                   color=PAIR_COLORS[pid % len(PAIR_COLORS)],
+                                   x=mx + ux * o, y=my + uy * o))
+
+    def finish_trail(trail):
+        """Once all its lanes are worked, what the trail hands on at its ends."""
+        ls = lanes.get(id(trail))
+        if ls is None or id(trail) in trail_out_ids or not all(l.finished for l in ls):
+            return False
+        out = []
+        for lane in ls:
+            out += [lane.worker] + list(lane.dq)
+        trail_out_ids[id(trail)] = out
+        return True
+
+    # ── Elements ─────────────────────────────────────────────────────────────
 
     def trace_trail(trail, force_fresh=False):
         """Trace one trail.  Returns True if traced, False if it must wait for an
@@ -372,7 +684,7 @@ def trace_pattern(canvas):
                 merged = []
                 for rec in mj['inflow']:
                     it = rec['trail']
-                    if id(it) not in done:
+                    if id(it) not in trail_out_ids:
                         return False                   # wait for the feeder trails
                     merged += trail_out_ids.get(id(it), [])
                 inflow += _split_slice(mj, trail, merged)
@@ -391,15 +703,15 @@ def trace_pattern(canvas):
                     paths.append(PairPath(pair_id=wid,
                                           color=PAIR_COLORS[wid % len(PAIR_COLORS)],
                                           points=pts))
-                pools[id(trail)] = {'fwd': deque(ids_f[1:]), 'bwd': deque(ids_b[1:]),
-                                    'near': near, 's0': s0, 'L': L}
-                trail_out_ids[id(trail)] = ids_f + ids_b
+                build_lanes(trail, {'fwd': ids_f[1:], 'bwd': ids_b[1:]}, halves)
+                lanes[id(trail)][0].worker = ids_f[0]
+                lanes[id(trail)][1].worker = ids_b[0]
                 return True
         pair_ids = (inflow + fresh(max(0, n - len(inflow))))[:n] if inflow else fresh(n)
         p, _ = _trace_trail(trail, eloc, pair_ids)
         paths.extend(p)
-        pools[id(trail)] = deque(pair_ids[1:])   # passives only — worker stays
-        trail_out_ids[id(trail)] = list(pair_ids)  # handed off at a merge/split
+        build_lanes(trail, {'main': list(pair_ids[1:])}, None)  # worker stays
+        lanes[id(trail)][0].worker = pair_ids[0] if pair_ids else None
         return True
 
     def trace_conn(conn, force_fresh=False):
@@ -407,66 +719,71 @@ def trace_pattern(canvas):
         if eloc is None:
             eloc = next(iter(conn.direction_endpoints()))[5]
         j = None if force_fresh else conn_port_j.get((id(conn), eloc))
-        feeders_here = [] if j is None else [
-            cp for cp in j.cports if cp['elem'] is not conn and cp['state'] == 'exit']
-        added = new_pairs_at(conn, eloc)   # pairs added at this pin go in first
         if j is None:
             pair_ids = fresh(2)
-        elif feeders_here and j.tports:
-            # Pairs arrive at this pin (e.g. a plait coming in) and this
-            # connector leaves from the same pin: it carries THOSE pairs on,
-            # rather than drawing more from the trail.
-            if any(id(cp['elem']) not in done for cp in feeders_here):
-                return False
-            src = []
-            for cp in feeders_here:
-                src += conn_ids.get(id(cp['elem']), [])
-            tp = j.tports[0]
-            pair_ids = (src + take_from_pool(tp['trail'], tp['side'], 2,
-                                             at=(tp['x'], tp['y'])))[:2]
         elif j.tports:
-            tp = j.tports[0]                          # take from a trail's passives
-            if id(tp['trail']) not in done:
+            # Leaves a trail: it takes what the trail's lane gave it when the
+            # work got to this pin (arriving pairs first, then passives).
+            pair_ids = leave_ids.get((id(conn), eloc))
+            if pair_ids is None and _is_passthrough(j, j.tports[0]) \
+                    and settle_passthrough(j):
+                pair_ids = leave_ids.get((id(conn), eloc))
+            if pair_ids is None:
                 return False
-            pair_ids = fresh(added) + take_from_pool(
-                tp['trail'], tp['side'], 2 - added, at=(tp['x'], tp['y']))
         else:
-            feeders = [cp for cp in j.cports
-                       if cp['elem'] is not conn and cp['state'] == 'exit']
-            if feeders:
-                if any(id(cp['elem']) not in done for cp in feeders):
+            # Away from any trail: share the arriving pairs out among all the
+            # connectors leaving this point (tally → tally, plait → plait).
+            pair_ids = leave_ids.get((id(conn), eloc))
+            if pair_ids is None:
+                if not settle_at(j):
                     return False
-                src = []
-                for cp in feeders:
-                    src += conn_ids.get(id(cp['elem']), [])
-                pair_ids = (src + fresh(2))[:2]
-            else:
-                pair_ids = fresh(2)
+                pair_ids = leave_ids.get((id(conn), eloc)) or fresh(2)
         p, _ = _trace_two_pair(conn, eloc, pair_ids)
         paths.extend(p)
         conn_ids[id(conn)] = pair_ids
         return True
 
-    # Topological fixpoint: trace whatever is ready until nothing changes.
-    changed = True
-    while changed:
-        changed = False
-        for t in trails:
-            if id(t) not in done and trace_trail(t):
-                done.add(id(t)); changed = True
-        for c in conns:
-            if id(c) not in done and trace_conn(c):
-                done.add(id(c)); changed = True
+    # ── Work it all out ──────────────────────────────────────────────────────
 
-    # Break any remaining cycle / leftover with fresh ids (force, never waits).
-    for t in trails:
-        if id(t) not in done:
+    def blocked_lanes():
+        return [l for t in trails for l in lanes.get(id(t), []) if not l.finished]
+
+    def fixpoint():
+        """Trace / work whatever is ready until nothing changes."""
+        changed = True
+        while changed:
+            changed = False
+            for t in trails:
+                if id(t) not in done and trace_trail(t):
+                    done.add(id(t)); changed = True
+            for lane in blocked_lanes():
+                while not lane.finished and step(lane):
+                    changed = True
+            for t in trails:
+                if finish_trail(t):
+                    changed = True
+            for c in conns:
+                if id(c) not in done and trace_conn(c):
+                    done.add(id(c)); changed = True
+
+    # Break any cycle / leftover one step at a time with fresh pairs.
+    while True:
+        fixpoint()
+        stuck = blocked_lanes()
+        if stuck:
+            step(stuck[0], force=True)
+            continue
+        t = next((t for t in trails if id(t) not in done), None)
+        if t is not None:
             trace_trail(t, force_fresh=True); done.add(id(t))
-    for c in conns:
-        if id(c) not in done:
+            continue
+        c = next((c for c in conns if id(c) not in done), None)
+        if c is not None:
             trace_conn(c, force_fresh=True); done.add(id(c))
+            continue
+        break
 
-    return paths
+    return paths, tie_offs
 
 
 def _split_loop_worker(trail):

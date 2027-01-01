@@ -1,4 +1,5 @@
 """Trail element — data model and Qt graphics item."""
+import math
 import uuid
 
 import numpy as np
@@ -147,15 +148,41 @@ class Trail(LaceElement):
             return pts
         arcs = _polyline_arcs(dense)
         ev = []
+        implicit = list(getattr(self, 'implicit_events', []))
         for e in self.free_events:
-            arc = _nearest_arc(dense, arcs, (e['x'], e['y']))
+            # A manual add/cut at a connector's pin counts AFTER the connector
+            # (its pairs join, then some are thrown out).  The stored point can
+            # drift from the pin as the trail re-lays out, so match by distance.
+            at = _event_at_junction(e, implicit) or e
+            arc = _nearest_arc(dense, arcs, (at['x'], at['y']))
             delta = -e['count'] if e['is_cut'] else e['count']
             ev.append((arc, delta, e['x'], e['y'], True))
-        for e in getattr(self, 'implicit_events', []):
+        for e in implicit:
             arc = _nearest_arc(dense, arcs, (e['x'], e['y']))
             delta = -e['count'] if e['is_cut'] else e['count']
             ev.append((arc, delta, e['x'], e['y'], False))
-        ev.sort(key=lambda t: t[0])
+        # At one pin: connector first, then the manual event (False < True).
+        order = lambda t: (round(t[0], 2), t[4])
+        if self.closed and self.start_anchor is not None:
+            # A loop with a Start Point is worked down BOTH sides from the
+            # start (n pairs each), the halves meeting half-way round: count
+            # each half from the start outward, as the width does.
+            total = arcs[-1]
+            s0 = _nearest_arc(dense, arcs, self.start_anchor)
+            halves = {True: [], False: []}
+            for arc, *rest in ev:
+                r = (arc - s0) % total
+                fwd = r <= total / 2.0
+                halves[fwd].append((r if fwd else total - r, *rest))
+            out = []
+            for half in halves.values():
+                c = count
+                for _r, delta, ex, ey, is_manual in sorted(half, key=order):
+                    c += delta
+                    if is_manual:
+                        out.append((ex, ey, c))
+            return pts + out
+        ev.sort(key=order)
         for _arc, delta, ex, ey, is_manual in ev:
             count += delta
             if is_manual:
@@ -1277,6 +1304,20 @@ def _offset_edge(pts, seg_off, sign, closed, mitre_limit=3.0,
 # Width steps start this fraction of a pin spacing PAST their event pin, so the
 # event pin itself always keeps the width from before the step.
 _EVENT_PIN_LEAD = 0.25
+
+
+EVENT_AT_PIN_MM = 2.5   # a manual event this close to a connector's pin is AT it
+
+
+def _event_at_junction(e, points):
+    """The nearest of `points` (dicts with 'x', 'y') within EVENT_AT_PIN_MM
+    of event `e`, else None."""
+    best, best_d = None, EVENT_AT_PIN_MM
+    for p in points:
+        d = math.hypot(p['x'] - e['x'], p['y'] - e['y'])
+        if d < best_d:
+            best, best_d = p, d
+    return best
 
 
 def _polyline_arcs(polyline):

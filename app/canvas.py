@@ -1177,7 +1177,7 @@ class LaceCanvas(QGraphicsView):
                 labels.append({'x': ax + ox * 4.0 - 9.0, 'y': ay + oy * 4.0,
                                'count': f"{n} + {n} = {2 * n}"})
                 for ex, ey, cnt in pts[1:]:
-                    labels.append({'x': ex + 2.2, 'y': ey + 2.4, 'count': cnt})
+                    labels.append(self._event_label(e, ex, ey, cnt))
                 continue
             # First point = trail start: offset a little way into the trail and
             # to one side so it clears the endpoint / any junction diamond.
@@ -1192,8 +1192,31 @@ class LaceCanvas(QGraphicsView):
             # Remaining points = manual add/cut pins: drop the running count
             # below-right of the pin, clear of the +N/−N glyph (up-right).
             for ex, ey, cnt in pts[1:]:
-                labels.append({'x': ex + 2.2, 'y': ey + 2.4, 'count': cnt})
+                labels.append(self._event_label(e, ex, ey, cnt))
         self._pair_count_layer.set_labels(labels)
+
+    @staticmethod
+    def _event_label(trail, ex, ey, cnt):
+        """Running-count label for a manual add/cut at (ex, ey): just OUTSIDE
+        the trail beside its pin, so it covers neither the band (where the
+        thread layer draws tie-off marks) nor the pins."""
+        import math
+        pins = [p for p in trail.pin_positions if not p.get('suppressed')]
+        if pins:
+            pin = min(pins, key=lambda p: math.hypot(p['x'] - ex, p['y'] - ey))
+            other = [p for p in pins if p.get('side') != pin.get('side')]
+            if other:
+                opp = min(other, key=lambda p: math.hypot(p['x'] - pin['x'],
+                                                          p['y'] - pin['y']))
+                ux, uy = pin['x'] - opp['x'], pin['y'] - opp['y']
+                d = math.hypot(ux, uy)
+                if d > 1e-6:
+                    ux, uy = ux / d, uy / d
+                    x, y = pin['x'] + ux * 3.4, pin['y'] + uy * 3.4
+                    if abs(uy) < 0.7:
+                        y += 2.6        # below the +N/−N glyph (up-right of pin)
+                    return {'x': x, 'y': y, 'count': cnt}
+        return {'x': ex + 2.2, 'y': ey + 2.4, 'count': cnt}
 
     def _on_undo_redo(self):
         """Rebuild tool handles + derived state after any undo/redo."""
@@ -1599,16 +1622,16 @@ class LaceCanvas(QGraphicsView):
         """
         if not self._thread_layer.isVisible():
             return
-        from app.thread_tracer import trace_pattern
-        self._thread_layer.set_paths(trace_pattern(self))
+        from app.thread_tracer import trace_pattern_full
+        self._thread_layer.set_paths(*trace_pattern_full(self))
 
     def toggle_thread_layer(self, checked=None):
         """Show or hide the thread layer, recomputing on first show."""
         visible = not self._thread_layer.isVisible()
         self._thread_layer.setVisible(visible)
         if visible:
-            from app.thread_tracer import trace_pattern
-            self._thread_layer.set_paths(trace_pattern(self))
+            from app.thread_tracer import trace_pattern_full
+            self._thread_layer.set_paths(*trace_pattern_full(self))
 
     def thread_layer_visible(self):
         return self._thread_layer.isVisible()

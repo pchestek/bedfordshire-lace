@@ -259,12 +259,11 @@ while making it.
 feeding a tally, ring following the pin.  Ask how it went.
 
 **Open threads / candidate next steps** (none started):
-1. **Tie-off option** — the mirror of "new pairs into a tally": where a tally
-   or plait's pairs ARRIVE at a trail pin, let the user throw them out instead
-   of joining the trail (offered to the user; they haven't answered).  On the
-   bookmark the 2 new pairs added at the top now rejoin the trail at the
-   bottom, leaving it 2 pairs wider.
-2. **Thread layer ignores trail add/cut events** — known-issues #4.
+1. ~~Tie-off option~~ — not needed (user, 2026-12-31): Pair Flow `−` at the
+   pin where a tally/plait's pairs arrive already ties them off (the cut
+   cancels the widening; checked headlessly on the bookmark).  The thread
+   layer doesn't show it yet — that's #2.
+2. ~~Thread layer ignores trail add/cut events~~ — fixed 2026-12-31 (known-issues #4): passives followed along the trail in working order, tie-offs drawn as ✕.  Also fixed #5: where a tally and plait meet and new ones leave, the pairs cross — tally pairs go on to the next tally, plait pairs to the next plait (user's rule).
 3. `+N` label drifts off its pin near corners — known-issues #3 (cosmetic).
 4. Still TODO from Phase C: per-junction `routing_override` persistence.
 5. Print output: "Working diagram" vs "Pricking" export modes (section 5).

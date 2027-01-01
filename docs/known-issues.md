@@ -111,7 +111,18 @@ alone and only the ring moves (`_follow_focused_pin`).
 than at the event's stored point — display only, so the layout is unaffected.
 Or classify corner events by pin identity rather than by raw arc.
 
-## 4. 🔴 Thread layer ignores pairs added/cut on a trail
+## 4. ✅ Thread layer ignores pairs added/cut on a trail
+
+> **Fixed 2026-12-31.** `trace_pattern_full` now follows each trail's
+> passives along the trail in working order (`_Lane`, one per half of a loop
+> with a Start Point): connectors leaving take the passives at their edge,
+> pairs arriving join at their edge, `+` adds fresh pairs to the middle, `−`
+> throws out pairs from the **middle** of the passives (the user's lace rule)
+> and records a `TieOff`, drawn as a ✕ in the pair's colour on the thread
+> layer (prints with it).  Pins where as many pairs arrive as leave are
+> pass-throughs, outside the lane.  A manual event within 2.5 mm of a
+> connector's pin counts AFTER it (`trail._event_at_junction`) — the stored
+> point drifts from the moved pin, see #3.  Original notes below.
 
 **Symptom.** A `+N` / `−N` event on a trail changes its width correctly, but
 the thread layer (`W`) doesn't add or remove a pair there — no new coloured
@@ -127,3 +138,25 @@ events and drop ids at cut events, ordered by arc (per half for a loop with a
 Start Point — see `_split_loop_worker`).  Mentioned to the user 2026-12-30;
 they haven't asked for it yet.
 
+
+## 5. ✅ Pairs duplicated where tallies/plaits meet away from a trail
+
+> **Fixed 2026-12-31** with the lacemaker's rule: the pairs CROSS and keep to
+> their kind — a tally's pairs go on to the next tally, a plait's to the next
+> plait; leftovers are shared in order (`share_out` / `settle_at` in
+> `thread_tracer.py`, also used at trail pins).  Original notes below.
+
+**Symptom.** Where two connectors arrive and two leave at one point that is
+not on a trail (e.g. the centre chain of `leaf_tally_bookmark_2.blace`),
+both leaving connectors get the SAME two pair colours, and the other
+arriving pairs vanish from the thread layer.
+
+**Root cause.** `trace_conn`'s no-trail branch gives every leaver
+`(all arriving ids + fresh)[:2]` instead of sharing the arrivals out.
+Predates the 2026-12-31 tracer rework (old and new output identical).
+
+**Fix sketch.** Share the arrivals out as `settle_passthrough` does, but
+decide WHICH arriving pairs go to which leaver — needs the lacemaker's rule
+(e.g. pairs keep to their own side).  Also a loop's running pair-count label
+counted from waypoint 0 round the whole loop; fixed 2026-12-31 to count per
+half from the Start Point (`Trail.pair_count_points`).
