@@ -188,8 +188,11 @@ class SelectionOverlay(QGraphicsItem):
             event.ignore()
             return
 
-        from app.undo_commands import capture_state
+        from app.undo_commands import capture_state, capture_document
         self._orig = {i: capture_state(i) for i in self._selected}
+        self._doc_before = capture_document(self._canvas)
+        self._anchors = self._canvas.doc_point_anchors()
+        self._end_pins = self._canvas.end_pin_attachments(self._selected)
 
         if key == 'ROT':
             self._mode = 'rotate'
@@ -217,13 +220,18 @@ class SelectionOverlay(QGraphicsItem):
             return
         clear_override_cursor()
 
-        from app.undo_commands import capture_state, EditElementsCommand
-        changes = [(item, bst, capture_state(item))
-                   for item, bst in self._orig.items()
-                   if capture_state(item) != bst]
-        if changes:
+        from app.undo_commands import (capture_document, DocumentStateCommand,
+                                        snapshots_differ)
+        # The Start Point / merge markers on scaled or rotated trails go with
+        # them (the Start Point back onto a pin of its loop).
+        self._canvas.resnap_end_pins(self._end_pins)
+        self._canvas.reanchor_doc_points(self._anchors)
+        after = capture_document(self._canvas)
+        if snapshots_differ(self._doc_before, after):
             desc = "Rotate" if self._mode == 'rotate' else "Scale"
-            self._canvas.undo_stack().push(EditElementsCommand(changes, desc))
+            self._canvas.undo_stack().push(
+                DocumentStateCommand(self._doc_before, after, desc))
+        self._doc_before = self._anchors = self._end_pins = None
 
         self._mode = None
         self._orig = {}

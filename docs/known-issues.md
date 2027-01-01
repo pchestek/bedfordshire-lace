@@ -160,3 +160,24 @@ decide WHICH arriving pairs go to which leaver — needs the lacemaker's rule
 (e.g. pairs keep to their own side).  Also a loop's running pair-count label
 counted from waypoint 0 round the whole loop; fixed 2026-12-31 to count per
 half from the Start Point (`Trail.pair_count_points`).
+
+## 6. ✅ Scaling / moving broke the Start Point and left tally ends between pins
+
+> **Fixed 2026-12-31.** Trails keep their width (pairs) and pin spacing
+> (thread) when scaled — only the shape scales — but tally/plait ends were
+> scaled with the shape, landing up to ~2 mm off their pins, and the Start
+> Point / merge-split markers (document points, not elements) stayed put, so
+> a scaled or moved loop lost its Start Point and stopped narrowing.  Now the
+> resize/rotate handles and Rotate-by-angle put each selected end back on the
+> nearest pin of the same edge (`canvas.end_pin_attachments` /
+> `resnap_end_pins`; ends that shared a pin stay together, others stay
+> apart), and move / nudge / scale / rotate carry the Start Point (back onto
+> a pin of its loop, same fraction round) and markers with their trails
+> (`doc_point_anchors` / `reanchor_doc_points`).  These edits are one
+> whole-document undo step (`capture_document` now includes the Start Point
+> and markers).
+>
+> **Still true:** shrinking a lot can bring two pieces onto neighbouring pins
+> (2.4 mm apart); ends within 3 mm count as one joining point (`_CONN_SNAP_MM`),
+> so their width changes merge.  Tallies keep their proportions (user's call):
+> width follows length, even when only one direction is scaled.

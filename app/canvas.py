@@ -873,6 +873,151 @@ class LaceCanvas(QGraphicsView):
             self._junction_markers.pop(i)
         self._refresh_after_marker_change()
 
+    # ── Document points that ride on trails (Start Point, junction markers) ──
+
+    def doc_point_anchors(self):
+        """Record what the Start Point and each merge/split marker sit on,
+        BEFORE elements are moved / scaled / rotated, so reanchor_doc_points
+        can carry them along.  The Start Point sits on a trail pin: remember
+        that trail, the pin's edge and how far round (as a fraction, since
+        scaling re-lays the pins at the thread's spacing).  A marker sits at
+        trail ends: remember each end's position."""
+        from app.elements.trail import Trail, _polyline_arcs
+        from app.thread_tracer import _CONN_SNAP_MM
+        trails = [e for e, _ in self._elements if isinstance(e, Trail)]
+        rec = {'start': None, 'markers': []}
+        sp = self._start_point
+        if sp is not None:
+            best = None
+            for t in trails:
+                if len(t.centerline) < 2:
+                    continue
+                total = _polyline_arcs(t.centerline)[-1] or 1.0
+                for p in t.pin_positions:
+                    if 'arc' not in p or p.get('suppressed'):
+                        continue
+                    d = math.hypot(p['x'] - sp['x'], p['y'] - sp['y'])
+                    if d < 0.5 and (best is None or d < best[0]):
+                        best = (d, t, p.get('side'), p['arc'] / total,
+                                [tuple(w) for w in t.waypoints])
+            if best is not None:
+                rec['start'] = best[1:]
+        for m in self._junction_markers:
+            ends = []
+            for t in trails:
+                if t.closed or len(t.waypoints) < 2:
+                    continue
+                for idx in (0, -1):
+                    w = t.waypoints[idx]
+                    if math.hypot(w[0] - m['x'], w[1] - m['y']) < _CONN_SNAP_MM:
+                        ends.append((t, idx, (float(w[0]), float(w[1]))))
+            rec['markers'].append((m, (m['x'], m['y']), ends))
+        return rec
+
+    def end_pin_attachments(self, items):
+        """Before scaling / rotating `items`: which pin of a trail among them
+        each tally/plait end among them sits on, as [(item, key, trail, side)].
+        A trail's width comes from its pairs and its pins from the thread, so
+        they don't scale with the shape — the ends must be put back on pins.
+        Each record also carries the pin it was on, (x, y), so ends sharing a
+        pin stay together and ends on different pins stay apart."""
+        from app.elements.trail import Trail
+        sel = set(items)
+        trails = [e for e, it in self._elements if isinstance(e, Trail) and it in sel]
+        tol = 0.5 * pin_spacing_mm()
+        recs = []
+        for e, item in self._elements:
+            if item not in sel:
+                continue
+            keys = self._CONNECTOR_END_KEYS.get(getattr(e, 'element_type', None))
+            if not keys:
+                continue
+            st = item.get_state()
+            for key in keys:
+                x, y = st[key]
+                best = None
+                for t in trails:
+                    for p in t.pin_positions:
+                        if p.get('suppressed'):
+                            continue
+                        d = math.hypot(p['x'] - x, p['y'] - y)
+                        if d < tol and (best is None or d < best[0]):
+                            best = (d, t, p.get('side'), (p['x'], p['y']))
+                if best is not None:
+                    recs.append((item, key, best[1], best[2], best[3]))
+        return recs
+
+    def resnap_end_pins(self, recs):
+        """After scaling / rotating: put each recorded end on the nearest pin
+        on the same edge of its trail.  Ends that shared a pin get one pin
+        together; no two former pins end up on the same pin (nearest first).
+        Returns True if anything moved."""
+        groups = {}
+        for rec in recs:
+            item, key, t, side, old_pin = rec
+            groups.setdefault((id(t), side, old_pin), []).append(rec)
+        # Where each group's ends are now (they moved together, so any one).
+        todo = []
+        for (tid, side, _old), members in groups.items():
+            item, key, t, side, _ = members[0]
+            x, y = item.get_state()[key]
+            pins = [p for p in t.pin_positions
+                    if not p.get('suppressed') and p.get('side') == side] or \
+                   [p for p in t.pin_positions if not p.get('suppressed')]
+            for p in pins:
+                todo.append((math.hypot(p['x'] - x, p['y'] - y), id(members[0]),
+                             members, (p['x'], p['y']), id(t)))
+        todo.sort(key=lambda r: r[0])
+        placed, used = set(), set()
+        moved = False
+        for _d, gid, members, pos, tid in todo:
+            if gid in placed or (tid, pos) in used:
+                continue
+            placed.add(gid)
+            used.add((tid, pos))
+            for item, key, *_ in members:
+                st = item.get_state()
+                x, y = st[key]
+                if math.hypot(pos[0] - x, pos[1] - y) > 1e-6:
+                    st[key] = pos
+                    item.set_state(st)
+                    moved = True
+        return moved
+
+    def reanchor_doc_points(self, rec):
+        """After a move / scale / rotate: put the Start Point back on its
+        trail (same edge, same fraction of the way round, on a pin) and move
+        each marker with a trail end it sat on that moved.  Only points whose
+        trail actually changed move.  Returns True if anything moved."""
+        from app.elements.trail import _polyline_arcs
+        moved = False
+        elems = {id(e) for e, _ in self._elements}
+        if rec['start'] is not None:
+            t, side, frac, old_wps = rec['start']
+            if id(t) in elems and [tuple(w) for w in t.waypoints] != old_wps \
+                    and len(t.centerline) >= 2:
+                total = _polyline_arcs(t.centerline)[-1] or 1.0
+                pins = [p for p in t.pin_positions
+                        if 'arc' in p and not p.get('suppressed')
+                        and p.get('side') == side] or \
+                       [p for p in t.pin_positions if 'arc' in p]
+                if pins:
+                    p = min(pins, key=lambda p: abs(p['arc'] / total - frac))
+                    self.set_start_point({'x': p['x'], 'y': p['y']})
+                    moved = True
+        for m, (ox, oy), ends in rec['markers']:
+            for t, idx, (ex, ey) in ends:
+                if id(t) not in elems:
+                    continue
+                nx, ny = t.waypoints[idx]
+                if math.hypot(nx - ex, ny - ey) > 1e-6:
+                    m['x'], m['y'] = ox + (nx - ex), oy + (ny - ey)
+                    moved = True
+                    break
+        if moved:
+            self._marker_layer.set_markers(self._junction_markers)
+        return moved
+
     def _refresh_after_marker_change(self):
         """Redraw the marker overlay.  The derived layers (merge widths, threads,
         warnings) are recomputed by _on_undo_redo, which the marker undo command

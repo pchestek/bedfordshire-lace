@@ -166,12 +166,11 @@ class LeafTallyItem(QGraphicsItem):
                    fy + (orig['pin1'][1] - fy) * sy)
         lf.pin2 = (fx + (orig['pin2'][0] - fx) * sx,
                    fy + (orig['pin2'][1] - fy) * sy)
-        dx = orig['pin2'][0] - orig['pin1'][0]
-        dy = orig['pin2'][1] - orig['pin1'][1]
-        L = math.hypot(dx, dy)
+        # Keep the tally's proportions (the lacemaker's call, 2026-12-31): its
+        # width follows its length, even when only one direction is scaled.
+        L = math.dist(orig['pin1'], orig['pin2'])
         if L > 1e-6:
-            perp_scale = math.hypot(-dy / L * sx, dx / L * sy)
-            lf.leaf_width = max(0.5, orig['leaf_width'] * perp_scale)
+            lf.leaf_width = max(0.5, orig['leaf_width'] * math.dist(lf.pin1, lf.pin2) / L)
         self.prepareGeometryChange()
         self._build()
         self.update()

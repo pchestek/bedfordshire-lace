@@ -38,7 +38,9 @@ from PySide6.QtGui import QPen, QColor
 from PySide6.QtWidgets import QGraphicsView, QGraphicsItem, QGraphicsEllipseItem
 
 from app.constants import PIN_SNAP_RADIUS_MM
-from app.undo_commands import capture_state, EditElementsCommand, RemoveElementsCommand, AddElementCommand
+from app.undo_commands import (capture_state, EditElementsCommand, RemoveElementsCommand,
+                                AddElementCommand, DocumentStateCommand,
+                                capture_document, snapshots_differ)
 from app.elements.plait import PlaitItem as _PlaitItem
 from app.elements.leaf_tally import LeafTallyItem as _LeafTallyItem
 
@@ -120,6 +122,8 @@ class SelectTool(BaseTool):
         # Snapshot all elements so we can detect what moved after release
         all_items = [i for i in self._canvas.scene().items() if hasattr(i, 'apply_move')]
         self._pre_drag_states = {item: capture_state(item) for item in all_items}
+        self._pre_drag_doc = capture_document(self._canvas)
+        self._pre_drag_anchors = self._canvas.doc_point_anchors()
 
         if (event.button() == Qt.MouseButton.LeftButton and
                 event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
@@ -142,14 +146,14 @@ class SelectTool(BaseTool):
         self._sync_moved_items()
 
         if self._pre_drag_states is not None:
-            changes = []
-            for item, before in self._pre_drag_states.items():
-                after = capture_state(item)
-                if before != after:
-                    changes.append((item, before, after))
-            if changes:
-                self._canvas.undo_stack().push(EditElementsCommand(changes, "Move"))
+            # The Start Point / merge markers on moved trails go with them.
+            self._canvas.reanchor_doc_points(self._pre_drag_anchors)
+            after = capture_document(self._canvas)
+            if snapshots_differ(self._pre_drag_doc, after):
+                self._canvas.undo_stack().push(
+                    DocumentStateCommand(self._pre_drag_doc, after, "Move"))
             self._pre_drag_states = None
+            self._pre_drag_doc = self._pre_drag_anchors = None
 
         self._update_handles()
 
@@ -287,18 +291,17 @@ class SelectTool(BaseTool):
         elif key == Qt.Key.Key_Up:   dy = -step
         elif key == Qt.Key.Key_Down: dy =  step
 
-        all_items = [i for i in self._canvas.scene().items() if hasattr(i, 'apply_move')]
-        before_states = {item: capture_state(item) for item in all_items}
+        before = capture_document(self._canvas)
+        anchors = self._canvas.doc_point_anchors()
 
         for item in selected:
             item.setPos(item.pos().x() + dx, item.pos().y() + dy)
         self._sync_moved_items()
+        self._canvas.reanchor_doc_points(anchors)
 
-        changes = [(item, before_states[item], capture_state(item))
-                   for item in all_items
-                   if capture_state(item) != before_states[item]]
-        if changes:
-            self._canvas.undo_stack().push(EditElementsCommand(changes, "Nudge"))
+        after = capture_document(self._canvas)
+        if snapshots_differ(before, after):
+            self._canvas.undo_stack().push(DocumentStateCommand(before, after, "Nudge"))
         return True
 
     def _duplicate_selected(self):
@@ -379,16 +382,18 @@ class SelectTool(BaseTool):
         θ = radians(angle_deg)
         c, s = cos(θ), sin(θ)
 
+        before = capture_document(self._canvas)
+        anchors = self._canvas.doc_point_anchors()
+        end_pins = self._canvas.end_pin_attachments(selected)
         before_states = {item: item.get_state() for item in selected}
         for item in selected:
             item.apply_rotation(cx, cy, c, s, before_states[item])
+        self._canvas.resnap_end_pins(end_pins)
+        self._canvas.reanchor_doc_points(anchors)
 
-        after_states = {item: item.get_state() for item in selected}
-        changes = [(item, before_states[item], after_states[item])
-                   for item in selected
-                   if after_states[item] != before_states[item]]
-        if changes:
-            self._canvas.undo_stack().push(EditElementsCommand(changes, "Rotate"))
+        after = capture_document(self._canvas)
+        if snapshots_differ(before, after):
+            self._canvas.undo_stack().push(DocumentStateCommand(before, after, "Rotate"))
         self._update_handles()
 
     def _update_handles(self):

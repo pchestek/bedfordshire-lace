@@ -194,12 +194,26 @@ def capture_document(canvas):
     layout with the ends back in the old one, so re-attaching them on undo
     picks the wrong pins (it shows at corners, where the notch pin moves)."""
     from app.elements.trail import Trail
-    snap = []
+    snap = _DocSnapshot()
     for elem, item in canvas._elements:
         implicit = ([dict(e) for e in elem.implicit_events]
                     if isinstance(elem, Trail) else None)
         snap.append((elem, item, copy.deepcopy(item.get_state()), implicit))
+    # The Start Point and merge/split markers ride on trails, so moving or
+    # scaling trails can move them too.
+    snap.canvas = canvas
+    sp = getattr(canvas, '_start_point', None)
+    snap.start_point = dict(sp) if sp else None
+    snap.markers = [dict(m) for m in getattr(canvas, '_junction_markers', [])]
     return snap
+
+
+class _DocSnapshot(list):
+    """capture_document's result: the element snapshots (a list) plus the
+    Start Point and merge/split markers."""
+    canvas = None
+    start_point = None
+    markers = None
 
 
 class DocumentStateCommand(QUndoCommand):
@@ -218,6 +232,11 @@ class DocumentStateCommand(QUndoCommand):
             if implicit is not None:
                 elem.implicit_events = [dict(e) for e in implicit]
             item.set_state(copy.deepcopy(state))
+        canvas = getattr(snap, 'canvas', None)
+        if canvas is not None:
+            canvas.set_start_point(snap.start_point)
+            canvas._junction_markers = [dict(m) for m in snap.markers]
+            canvas._marker_layer.set_markers(canvas._junction_markers)
 
     def redo(self):
         self._apply(self._after)
@@ -227,6 +246,9 @@ class DocumentStateCommand(QUndoCommand):
 
 
 def snapshots_differ(before, after):
+    if getattr(before, 'start_point', None) != getattr(after, 'start_point', None) \
+            or getattr(before, 'markers', None) != getattr(after, 'markers', None):
+        return True
     return any(b[2] != a[2] or b[3] != a[3] for b, a in zip(before, after))
 
 
